@@ -1,544 +1,101 @@
-"use client";
+import Link from "next/link";
+import { ChainHome } from "./arcade/arcade-home";
+import { PlatformMetrics } from "./predictions/platform-metrics";
+import { LandingPreview } from "./predictions/landing-preview";
+import styles from "./landing.module.css";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
-
-const LOCKED_CHAIN = process.env.NEXT_PUBLIC_CHAIN;
-const isLanding = !LOCKED_CHAIN || LOCKED_CHAIN === "landing";
-
-// ---------------------------------------------------------------------------
-// Data
-// ---------------------------------------------------------------------------
-
-const CHAINS = [
-  {
-    href: "https://celo.arcadia.uno",
-    label: "Celo",
-    emoji: "🟡",
-    tokens: ["USDM", "USDC", "USDT"],
-    color: "#FCFF52",
-    textColor: "#000",
-    desc: "Fast, low-fee L2 with dollar-stable tokens",
-  },
+const questions = [
+  ["What is Arcadia?", "Arcadia is a competitive forecasting platform. Make price calls, build a verified player profile, and compete across a shared market."],
+  ["Do predictions require money?", "Guest practice and free-play Arena calls require no deposit. A signed wallet message proves ownership for competitive play."],
+  ["How do duels work?", "Accept a challenge with published scoring and cutoff rules. Both players can use any eligible market and score as their predictions resolve."],
+  ["How are XP and rank calculated?", "Correct eligible calls earn XP. Competitive rank reflects completed ranked duels. Markets that end beyond a duel’s cutoff can still contribute to lifetime XP."],
+  ["Which wallets are supported?", "Arcadia supports browser-based Phantom and Solflare connections. The two wallet-native interfaces are proposals."],
+  ["How do markets resolve?", "Every round identifies its reference and cutoff. Price rounds use committed exchange candles. Practice rounds use a separate simulated result."],
+  ["Can I transfer rewards?", "XP, ranks, and earned profile badges are part of your Arcadia account. Any future transferable reward will have its own eligibility rules."],
 ];
 
-const GAMES = [
-  { emoji: "🧠", label: "Trivia", desc: "General knowledge, all difficulty levels" },
-  { emoji: "🌍", label: "Geography", desc: "Landmarks, capitals & flags" },
-  { emoji: "🎬", label: "Movies", desc: "Identify films from a single frame" },
-  { emoji: "😂", label: "Emoji", desc: "Guess the phrase from emojis" },
-  { emoji: "🏷️", label: "Logos", desc: "Name the brand from its logo" },
-  { emoji: "📖", label: "Riddles", desc: "Classic lateral thinking puzzles" },
-  { emoji: "🔤", label: "Word", desc: "Definitions, anagrams & wordplay" },
-  { emoji: "🔢", label: "Math", desc: "Quick-fire arithmetic under pressure" },
-  { emoji: "✅", label: "True / False", desc: "Separate fact from fiction fast" },
-  { emoji: "🦆", label: "Odd One Out", desc: "Spot what doesn't belong" },
-  { emoji: "🏛️", label: "Landmarks", desc: "Identify world-famous structures" },
-  { emoji: "🌐", label: "Capitals", desc: "Know your world capitals" },
-];
-
-const STEPS = [
-  {
-    n: "01",
-    title: "Connect your wallet",
-    body: "Link a Celo wallet — no sign-up, no email, no KYC.",
-  },
-  {
-    n: "02",
-    title: "Pick a game & stake",
-    body: "Choose from 12 game modes. Stake from $0.01 to $1. Every game is one round of 12 hard questions.",
-  },
-  {
-    n: "03",
-    title: "Answer & collect",
-    body: "Answer 9+ of 12 to win — ×1.1 rising to ×1.4 for a perfect round. 5–8 holds your stake, 4 or fewer loses (down to ×0.5). The payout settles on-chain instantly.",
-  },
-];
-
-const STATS = [
-  { value: "12", label: "Game modes" },
-  { value: "Celo", label: "Chain" },
-  { value: "100%", label: "On-chain payouts" },
-  { value: "0", label: "Sign-ups required" },
-];
-
-// ---------------------------------------------------------------------------
-// Landing page
-// ---------------------------------------------------------------------------
-
-function LandingHub() {
-  return (
-    <>
-      <style>{`
-        html { scroll-behavior: smooth; }
-
-        .lp { overflow-x: hidden; }
-
-        /* NAV */
-        .nav {
-          display: flex; align-items: center; justify-content: space-between;
-          padding: 20px 40px; border-bottom: 4px solid #0F0F0F;
-          background: #fff; position: sticky; top: 0; z-index: 100;
-        }
-        .nav-logo {
-          font-size: 1.6rem; font-weight: 900; letter-spacing: -1px;
-          text-decoration: none; color: #0F0F0F;
-        }
-        .nav-logo span { color: #FF6B9D; }
-        .nav-links { display: flex; gap: 12px; }
-        .nav-link {
-          font-size: 0.85rem; font-weight: 700; text-transform: uppercase;
-          letter-spacing: 0.08em; text-decoration: none; color: #0F0F0F;
-          padding: 8px 16px; border: 3px solid transparent;
-          transition: border-color 0.15s;
-        }
-        .nav-link:hover { border-color: #0F0F0F; }
-        .nav-cta {
-          font-size: 0.85rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.08em; text-decoration: none; color: #fff;
-          background: #FF6B9D; padding: 10px 20px; border: 3px solid #0F0F0F;
-          box-shadow: 4px 4px 0 #0F0F0F; transition: transform 0.12s, box-shadow 0.12s;
-        }
-        .nav-cta:hover { transform: translate(-2px,-2px); box-shadow: 6px 6px 0 #0F0F0F; }
-
-        /* HERO */
-        .hero {
-          padding: 80px 40px 60px;
-          display: flex; flex-direction: column; align-items: center;
-          text-align: center; position: relative; overflow: hidden;
-        }
-        .hero-badge {
-          display: inline-flex; align-items: center; gap: 8px;
-          font-size: 0.75rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.12em; padding: 8px 20px;
-          border: 3px solid #0F0F0F; background: #FFD93D;
-          box-shadow: 4px 4px 0 #0F0F0F; margin-bottom: 32px;
-        }
-        .hero-badge::before { content: '●'; color: #6BCF7F; font-size: 10px; }
-        .hero-title {
-          font-size: clamp(4rem, 12vw, 8rem); font-weight: 900;
-          text-transform: uppercase; letter-spacing: -4px; line-height: 0.9;
-          margin-bottom: 24px;
-        }
-        .hero-title .pink { color: #FF6B9D; }
-        .hero-title .arc {
-          display: inline-block;
-          text-shadow: 8px 8px 0 #0F0F0F;
-        }
-        .hero-sub {
-          font-size: clamp(1rem, 2.5vw, 1.35rem); font-weight: 600; color: #4B5563;
-          max-width: 560px; line-height: 1.5; margin-bottom: 48px;
-        }
-        .hero-sub strong { color: #0F0F0F; }
-        .hero-cta-row {
-          display: flex; gap: 16px; flex-wrap: wrap; justify-content: center;
-          margin-bottom: 64px;
-        }
-        .btn-primary {
-          font-size: 1rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.05em; text-decoration: none; color: #0F0F0F;
-          background: #FFD93D; padding: 16px 36px; border: 4px solid #0F0F0F;
-          box-shadow: 6px 6px 0 #0F0F0F; transition: transform 0.12s, box-shadow 0.12s;
-          cursor: pointer;
-        }
-        .btn-primary:hover { transform: translate(-3px,-3px); box-shadow: 9px 9px 0 #0F0F0F; }
-        .btn-ghost {
-          font-size: 1rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.05em; text-decoration: none; color: #0F0F0F;
-          background: transparent; padding: 16px 36px; border: 4px solid #0F0F0F;
-          box-shadow: 6px 6px 0 #0F0F0F; transition: transform 0.12s, box-shadow 0.12s;
-        }
-        .btn-ghost:hover { transform: translate(-3px,-3px); box-shadow: 9px 9px 0 #0F0F0F; background: #E0E7FF; }
-
-        /* STATS BAR */
-        .stats {
-          display: flex; flex-wrap: wrap; justify-content: center;
-          border-top: 4px solid #0F0F0F; border-bottom: 4px solid #0F0F0F;
-          background: #0F0F0F;
-        }
-        .stat {
-          flex: 1 1 140px; padding: 28px 20px; text-align: center;
-          border-right: 2px solid #333;
-        }
-        .stat:last-child { border-right: none; }
-        .stat-val { font-size: 2.4rem; font-weight: 900; color: #FFD93D; line-height: 1; margin-bottom: 6px; }
-        .stat-lbl { font-size: 0.75rem; font-weight: 700; text-transform: uppercase;
-          letter-spacing: 0.1em; color: #aaa; }
-
-        /* SECTION HEADER */
-        .section { padding: 80px 40px; max-width: 1100px; margin: 0 auto; }
-        .section-tag {
-          display: inline-block; font-size: 0.7rem; font-weight: 900;
-          text-transform: uppercase; letter-spacing: 0.15em; padding: 6px 14px;
-          border: 3px solid #0F0F0F; background: #6BCDCF;
-          box-shadow: 3px 3px 0 #0F0F0F; margin-bottom: 20px;
-        }
-        .section-title {
-          font-size: clamp(2rem, 5vw, 3.2rem); font-weight: 900;
-          text-transform: uppercase; letter-spacing: -2px; line-height: 1;
-          margin-bottom: 16px;
-        }
-        .section-sub { font-size: 1rem; font-weight: 500; color: #4B5563;
-          max-width: 480px; line-height: 1.6; margin-bottom: 56px; }
-
-        /* CHAIN CARDS */
-        .chains { display: flex; flex-wrap: wrap; gap: 24px; }
-        .chain-card {
-          flex: 1 1 280px; border: 5px solid #0F0F0F;
-          box-shadow: 8px 8px 0 #0F0F0F; background: #fff;
-          text-decoration: none; color: #0F0F0F;
-          display: flex; flex-direction: column;
-          transition: transform 0.12s, box-shadow 0.12s; overflow: hidden;
-        }
-        .chain-card:hover { transform: translate(-4px,-4px); box-shadow: 12px 12px 0 #0F0F0F; }
-        .chain-card-top { padding: 28px 28px 20px; }
-        .chain-card-accent { height: 8px; }
-        .chain-emoji { font-size: 2.4rem; margin-bottom: 16px; display: block; }
-        .chain-name { font-size: 2rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: -1px; margin-bottom: 8px; }
-        .chain-desc { font-size: 0.9rem; font-weight: 500; color: #4B5563;
-          line-height: 1.5; margin-bottom: 20px; }
-        .chain-tokens { display: flex; gap: 8px; flex-wrap: wrap; }
-        .chain-token {
-          font-size: 0.72rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.1em; padding: 5px 12px;
-          border: 3px solid #0F0F0F;
-        }
-        .chain-launch {
-          margin-top: auto; padding: 20px 28px;
-          border-top: 4px solid #0F0F0F;
-          font-size: 0.85rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.08em; display: flex; align-items: center;
-          justify-content: space-between;
-        }
-
-        /* HOW IT WORKS */
-        .steps { display: flex; flex-direction: column; gap: 0; }
-        .step {
-          display: flex; gap: 40px; align-items: flex-start;
-          padding: 40px 0; border-bottom: 3px solid #0F0F0F;
-        }
-        .step:first-child { border-top: 3px solid #0F0F0F; }
-        .step-num {
-          font-size: 4rem; font-weight: 900; color: #FF6B9D;
-          line-height: 1; min-width: 80px; letter-spacing: -2px;
-          text-shadow: 4px 4px 0 #0F0F0F;
-        }
-        .step-body { flex: 1; padding-top: 8px; }
-        .step-title { font-size: 1.4rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: -0.5px; margin-bottom: 10px; }
-        .step-text { font-size: 0.95rem; font-weight: 500; color: #4B5563; line-height: 1.6; }
-
-        /* GAME GRID */
-        .games { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
-        .game-card {
-          border: 4px solid #0F0F0F; background: #fff;
-          box-shadow: 5px 5px 0 #0F0F0F; padding: 24px 20px;
-          transition: transform 0.12s, box-shadow 0.12s;
-        }
-        .game-card:hover { transform: translate(-3px,-3px); box-shadow: 8px 8px 0 #0F0F0F; }
-        .game-emoji { font-size: 2rem; margin-bottom: 12px; display: block; }
-        .game-label { font-size: 1rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: -0.3px; margin-bottom: 6px; }
-        .game-desc { font-size: 0.78rem; font-weight: 500; color: #6B7280; line-height: 1.4; }
-
-        /* PROVABLY FAIR STRIP */
-        .fair {
-          background: #0F0F0F; color: #fff; padding: 56px 40px;
-          text-align: center; border-top: 4px solid #0F0F0F;
-          border-bottom: 4px solid #0F0F0F;
-        }
-        .fair-title { font-size: clamp(1.6rem, 4vw, 2.4rem); font-weight: 900;
-          text-transform: uppercase; letter-spacing: -1px; margin-bottom: 16px; }
-        .fair-title span { color: #FFD93D; }
-        .fair-body { font-size: 0.95rem; font-weight: 500; color: #9CA3AF;
-          max-width: 560px; margin: 0 auto 40px; line-height: 1.7; }
-        .fair-pills { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
-        .fair-pill {
-          font-size: 0.75rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.1em; padding: 10px 20px;
-          border: 3px solid #fff; color: #fff;
-          background: transparent;
-        }
-
-        /* FOOTER */
-        .footer {
-          padding: 40px; border-top: 4px solid #0F0F0F;
-          display: flex; flex-wrap: wrap; align-items: center;
-          justify-content: space-between; gap: 24px; background: #fff;
-        }
-        .footer-logo { font-size: 1.2rem; font-weight: 900; letter-spacing: -1px; color: #0F0F0F; }
-        .footer-logo span { color: #FF6B9D; }
-        .footer-links { display: flex; gap: 20px; flex-wrap: wrap; }
-        .footer-link {
-          font-size: 0.8rem; font-weight: 700; text-transform: uppercase;
-          letter-spacing: 0.08em; color: #4B5563; text-decoration: none;
-        }
-        .footer-link:hover { color: #0F0F0F; }
-        .footer-right { font-size: 0.75rem; font-weight: 600; color: #9CA3AF; }
-        .twitter-btn {
-          display: inline-flex; align-items: center; gap: 8px;
-          font-size: 0.82rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.06em; text-decoration: none; color: #fff;
-          background: #1DA1F2; padding: 10px 18px; border: 3px solid #0F0F0F;
-          box-shadow: 4px 4px 0 #0F0F0F; transition: transform 0.12s, box-shadow 0.12s;
-        }
-        .twitter-btn:hover { transform: translate(-2px,-2px); box-shadow: 6px 6px 0 #0F0F0F; }
-
-        /* TICKER */
-        .ticker { background: #FF6B9D; border-top: 4px solid #0F0F0F; border-bottom: 4px solid #0F0F0F;
-          overflow: hidden; padding: 12px 0; }
-        .ticker-inner { display: flex; gap: 0; animation: scroll 30s linear infinite; width: max-content; }
-        .ticker-item { font-size: 0.8rem; font-weight: 900; text-transform: uppercase;
-          letter-spacing: 0.12em; color: #0F0F0F; padding: 0 32px; white-space: nowrap; }
-        .ticker-item::after { content: '◆'; margin-left: 32px; }
-        @keyframes scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
-
-        @media (max-width: 768px) {
-          .nav { padding: 16px 20px; }
-          .nav-links { display: none; }
-
-          /* Hero — match desktop background (#F5F3FF), tighten spacing */
-          .hero { padding: 40px 20px 32px; background: #F5F3FF; }
-          .hero-title { font-size: clamp(3rem, 14vw, 5rem); letter-spacing: -2px; margin-bottom: 16px; }
-          .hero-sub { margin-bottom: 28px; }
-          .hero-cta-row { gap: 10px; margin-bottom: 32px; }
-          .btn-primary, .btn-ghost { padding: 14px 24px; font-size: 0.9rem; }
-
-          /* Game modes — 2-col grid, smaller cards, hidden on very small screens */
-          .games { grid-template-columns: repeat(2, 1fr); gap: 10px; }
-          .game-card { padding: 16px 14px; }
-          .game-emoji { font-size: 1.5rem; margin-bottom: 8px; }
-          .game-label { font-size: 0.85rem; }
-          .game-desc { display: none; } /* hide desc on mobile to keep cards compact */
-
-          /* General section padding */
-          .section { padding: 40px 20px; }
-          .section-title { font-size: clamp(1.6rem, 7vw, 2.4rem); }
-          .section-sub { margin-bottom: 32px; }
-
-          /* Steps */
-          .step { flex-direction: column; gap: 8px; padding: 28px 0; }
-          .step-num { font-size: 2.4rem; min-width: auto; }
-
-          /* Chain cards — single column */
-          .chains { flex-direction: column; }
-
-          /* Stats — 2×2 grid */
-          .stat { flex: 1 1 50%; }
-
-          /* Footer */
-          .footer { padding: 28px 20px; flex-direction: column; align-items: flex-start; }
-
-          /* Ticker — smaller text */
-          .ticker-item { font-size: 0.72rem; padding: 0 20px; }
-        }
-      `}</style>
-
-      <div className="lp">
-
-        {/* NAV */}
-        <nav className="nav">
-          <a href="/" className="nav-logo">ARC<span>A</span>DIA</a>
-          <div className="nav-links">
-            <a href="/faq" className="nav-link">FAQ</a>
-            <a href="/terms" className="nav-link">Terms</a>
-            <a href="/kit" className="nav-link">Brand Kit</a>
-            <a href="https://twitter.com/arcadia_uno" target="_blank" rel="noopener noreferrer" className="nav-link">Twitter</a>
-          </div>
-          <a href="https://celo.arcadia.uno" className="nav-cta">Play now →</a>
-        </nav>
-
-        {/* HERO */}
-        <section className="hero">
-          <div className="hero-badge">Live on mainnet</div>
-          <h1 className="hero-title">
-            <span className="arc">The quiz</span>
-            <br />
-            <span className="pink">arcade</span>
-            <br />
-            <span className="arc">that pays</span>
-          </h1>
-          <p className="hero-sub">
-            Answer questions. Multiply your stake. <strong>Collect on-chain — instantly.</strong>{" "}
-            No house edge beyond the rake. The smarter you play, the more you earn.
-          </p>
-          <div className="hero-cta-row">
-            <a href="https://celo.arcadia.uno" className="btn-primary">Start playing →</a>
-            <a href="#how" className="btn-ghost">How it works</a>
-          </div>
-
-          {/* floating game preview chips */}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "center", maxWidth: 560 }}>
-            {GAMES.slice(0, 6).map((g) => (
-              <span key={g.label} style={{
-                fontSize: "0.78rem", fontWeight: 800, textTransform: "uppercase",
-                letterSpacing: "0.08em", padding: "8px 16px",
-                border: "3px solid #0F0F0F", background: "#fff",
-                boxShadow: "3px 3px 0 #0F0F0F",
-              }}>
-                {g.emoji} {g.label}
-              </span>
-            ))}
-            <span style={{
-              fontSize: "0.78rem", fontWeight: 800, textTransform: "uppercase",
-              letterSpacing: "0.08em", padding: "8px 16px",
-              border: "3px solid #0F0F0F", background: "#FFD93D",
-              boxShadow: "3px 3px 0 #0F0F0F",
-            }}>
-              +6 more
-            </span>
-          </div>
-        </section>
-
-        {/* TICKER */}
-        <div className="ticker">
-          <div className="ticker-inner">
-            {["Trivia", "Geography", "Movies", "Logos", "Riddles", "Emoji", "Math", "Capitals",
-              "True/False", "Odd One Out", "Landmarks", "Word Games",
-              "Trivia", "Geography", "Movies", "Logos", "Riddles", "Emoji", "Math", "Capitals",
-              "True/False", "Odd One Out", "Landmarks", "Word Games",
-            ].map((item, i) => (
-              <span key={i} className="ticker-item">{item}</span>
-            ))}
-          </div>
-        </div>
-
-        {/* STATS */}
-        <div className="stats">
-          {STATS.map(({ value, label }) => (
-            <div key={label} className="stat">
-              <div className="stat-val">{value}</div>
-              <div className="stat-lbl">{label}</div>
-            </div>
-          ))}
-        </div>
-
-        {/* CHAINS */}
-        <div id="chains" style={{ background: "#F5F3FF", borderBottom: "4px solid #0F0F0F" }}>
-          <div className="section">
-            <div className="section-tag">Now live</div>
-            <h2 className="section-title">Play on Celo</h2>
-            <p className="section-sub">
-              Fast, cheap transactions and dollar-stable tokens. Connect your wallet and start earning — no gas headaches.
-            </p>
-            <div className="chains">
-              {CHAINS.map(({ href, label, emoji, tokens, color, textColor, desc }) => (
-                <a key={label} href={href} className="chain-card">
-                  <div className="chain-card-accent" style={{ background: color }} />
-                  <div className="chain-card-top">
-                    <span className="chain-emoji">{emoji}</span>
-                    <div className="chain-name">{label}</div>
-                    <div className="chain-desc">{desc}</div>
-                    <div className="chain-tokens">
-                      {tokens.map((t) => (
-                        <span key={t} className="chain-token" style={{ background: color, color: textColor }}>
-                          {t}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="chain-launch">
-                    <span>Play on {label}</span>
-                    <span style={{ fontSize: "1.2rem" }}>→</span>
-                  </div>
-                </a>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* HOW IT WORKS */}
-        <div style={{ background: "#fff", borderBottom: "4px solid #0F0F0F" }} id="how">
-          <div className="section">
-            <div className="section-tag">How it works</div>
-            <h2 className="section-title">Three steps to your payout</h2>
-            <p className="section-sub">No accounts, no waiting, no middlemen. Just your wallet and your knowledge.</p>
-            <div className="steps">
-              {STEPS.map(({ n, title, body }) => (
-                <div key={n} className="step">
-                  <div className="step-num">{n}</div>
-                  <div className="step-body">
-                    <div className="step-title">{title}</div>
-                    <p className="step-text">{body}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* GAME MODES */}
-        <div style={{ background: "#F5F3FF", borderBottom: "4px solid #0F0F0F" }}>
-          <div className="section">
-            <div className="section-tag">Game modes</div>
-            <h2 className="section-title">12 ways to win</h2>
-            <p className="section-sub">Every game type has its own question bank. The harder you bet, the tougher the questions.</p>
-            <div className="games">
-              {GAMES.map(({ emoji, label, desc }) => (
-                <div key={label} className="game-card">
-                  <span className="game-emoji">{emoji}</span>
-                  <div className="game-label">{label}</div>
-                  <p className="game-desc">{desc}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* PROVABLY FAIR */}
-        <div className="fair">
-          <h2 className="fair-title">Provably <span>fair</span> &amp; transparent</h2>
-          <p className="fair-body">
-            Sessions are opened on-chain before any questions are served. Payouts are signed by a trusted key and settled by your wallet — no custodian holds your funds. Every game result is verifiable on-chain.
-          </p>
-          <div className="fair-pills">
-            {["On-chain sessions", "EIP-712 signed payouts", "Non-custodial", "Open source", "No rug possible"].map((p) => (
-              <span key={p} className="fair-pill">{p}</span>
-            ))}
-          </div>
-        </div>
-
-        {/* FOOTER */}
-        <footer className="footer">
-          <div className="footer-logo">ARC<span>A</span>DIA</div>
-          <div className="footer-links">
-            <a href="/faq" className="footer-link">FAQ</a>
-            <a href="/terms" className="footer-link">Terms</a>
-            <a href="/kit" className="footer-link">Brand Kit</a>
-            <a href="https://celo.arcadia.uno" className="footer-link">Play</a>
-          </div>
-          <a href="https://twitter.com/arcadia_uno" target="_blank" rel="noopener noreferrer" className="twitter-btn">
-            <span>𝕏</span> @arcadia_uno
-          </a>
-          <div className="footer-right">© 2025 Arcadia. All rights reserved.</div>
-        </footer>
-
-      </div>
-    </>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Chain subdomain home — redirect to games flow
-// ---------------------------------------------------------------------------
-
-function ChainHome() {
-  const router = useRouter();
-
-  useEffect(() => {
-    const hasSeenWelcome = localStorage.getItem("arcadia_welcome_seen");
-    if (!hasSeenWelcome) {
-      router.push("/loading");
-    } else {
-      router.push("/games");
-    }
-  }, [router]);
-
-  return null;
-}
+const includesChainLock = process.env.NEXT_PUBLIC_CHAIN && process.env.NEXT_PUBLIC_CHAIN !== "landing";
 
 export default function HomePage() {
-  if (isLanding) return <LandingHub />;
-  return <ChainHome />;
+  if (includesChainLock) return <ChainHome />;
+
+  return (
+    <main className={styles.site}>
+      <section className={styles.hero}>
+        <header className={styles.header}>
+          <Link href="/" className={styles.wordmark}><span aria-hidden>△</span> ARCADIA</Link>
+          <nav aria-label="Main navigation">
+            <Link href="/markets">Markets</Link><Link href="/arena">Arena</Link><Link href="/ranked">Ranked</Link>
+            <Link href="/connect">Connect</Link><Link href="/developers">Developers</Link>
+          </nav>
+          <Link className={styles.pill} href="/app">Launch Arcadia <span aria-hidden>↗</span></Link>
+        </header>
+        <div className={styles.heroCopy}>
+          <p className={styles.eyebrow}>PREDICT. COMPETE. ASCEND.</p>
+          <h1>The future is a<br />competitive game<span>.</span></h1>
+          <p>Forecast real outcomes. Challenge another player. Build a reputation with every call that resolves.</p>
+          <div className={styles.actions}>
+            <Link href="/app" className={styles.pill}>Enter Arcadia <span aria-hidden>↗</span></Link>
+            <Link href="/arena" className={styles.secondary}>Explore Arena</Link>
+          </div>
+          <small>On Solana · Phantom and Solflare browser wallets</small>
+        </div>
+        <LandingPreview />
+      </section>
+
+      <PlatformMetrics />
+      <section className={styles.feature} id="markets">
+        <div>
+          <p className={styles.eyebrow}>THE PLAYING FIELD</p>
+          <h2>The entire market<br />is the game.</h2>
+          <p>Choose a market, take a position on the direction, and watch how the call resolves. In a duel, your opponent can choose a completely different market.</p>
+          <Link href="/markets" className={styles.secondary}>Explore markets <span aria-hidden>↗</span></Link>
+        </div>
+        <div className={styles.featureCard}>
+          <span className={styles.eyebrow}>FREE-PLAY PRICE MARKETS</span>
+          <dl><div><dt>Solana</dt><dd>SOL / USD</dd></div><div><dt>Bitcoin</dt><dd>BTC / USD</dd></div><div><dt>Ethereum</dt><dd>ETH / USD</dd></div></dl>
+          <Link href="/predictions">Try a practice round <span aria-hidden>→</span></Link>
+        </div>
+      </section>
+
+      <section className={styles.feature} id="terminal">
+        <div>
+          <p className={styles.eyebrow}>ARCADIA TERMINAL</p>
+          <h2>Built for serious forecasters.</h2>
+          <p>Read committed OHLC candles and volume, add an indicator or price level, and make a call on your chosen duration. An active duel follows you into the terminal.</p>
+          <Link href="/markets/sol" className={styles.pill}>Open SOL terminal ↗</Link>
+        </div>
+        <div className={styles.featureCard}>
+          <p className={styles.eyebrow}>PRICE DIRECTION</p>
+          <dl><div><dt>Flash</dt><dd>1 minute</dd></div><div><dt>Intraday</dt><dd>1 hour</dd></div><div><dt>Daily</dt><dd>24 hours</dd></div></dl>
+          <Link href="/market-rules">Read settlement rules ↗</Link>
+        </div>
+      </section>
+
+      <section className={styles.grid} aria-label="Arcadia ecosystem">
+        <article><p className={styles.eyebrow}>ARENA</p><h2>Your market. Your strategy. Your opponent.</h2><p>Challenge another wallet to an open-market duel and follow both scores as predictions settle.</p><Link href="/arena">Enter Arena ↗</Link></article>
+        <article><p className={styles.eyebrow}>RANKED</p><h2>Build a reputation that lasts.</h2><p>Track lifetime XP, competitive rating, accuracy, and confidence calibration from your player profile.</p><Link href="/ranked">Explore rankings ↗</Link></article>
+        <article><p className={styles.eyebrow}>SEASONS</p><h2>Every season. A new champion.</h2><p>Follow season standings and join open competitions as they become available.</p><Link href="/seasons">View seasons ↗</Link></article>
+        <article><p className={styles.eyebrow}>INTELLIGENCE</p><h2>Understand how you predict.</h2><p>Review results by asset and see how often your confidence matches what actually happened.</p><Link href="/intelligence">Explore intelligence ↗</Link></article>
+        <article><p className={styles.eyebrow}>REWARDS</p><h2>Make your record yours.</h2><p>Unlock achievements through correct calls and Arena results. Follow new quests in your dashboard.</p><Link href="/rewards">Explore rewards ↗</Link></article>
+        <article><p className={styles.eyebrow}>ARCADIA CONNECT</p><h2>Your reputation travels with your wallet.</h2><p>One competitive network for browser wallets. Explore Arcadia’s public API and Phantom and Solflare reference interfaces.</p><Link href="/connect">Explore Connect ↗</Link></article>
+      </section>
+
+      <section className={styles.feature}>
+        <div>
+          <p className={styles.eyebrow}>BUILD WITH ARCADIA</p>
+          <h2>Build competition into your product.</h2>
+          <p>Read public market, player and competition data. Use the integration playground to inspect the same API Arcadia uses.</p>
+          <div className={styles.actions}><Link className={styles.pill} href="/developers/docs">Developer docs</Link><Link className={styles.secondary} href="/connect/playground">Playground</Link></div>
+        </div>
+        <pre className={styles.code}><code>{'GET /v1/markets\n\nGET /v1/players/{wallet}/xp\n\nGET /v1/duels/{id}\n\nGET /v1/leaderboards'}</code></pre>
+      </section>
+
+      <section className={styles.faq}><p className={styles.eyebrow}>FIELD GUIDE</p><h2>Frequently asked questions</h2>
+        {questions.map(([question, answer]) => <details key={question}><summary>{question}</summary><p>{answer}</p></details>)}
+      </section>
+      <section className={styles.final}><h2>The next call is yours.</h2><Link href="/app" className={styles.pill}>Launch Arcadia ↗</Link></section>
+      <footer className={styles.footer}><Link href="/">Arcadia</Link><Link href="/arcade">Celo quiz arcade</Link><Link href="/status">Status</Link><Link href="/help">Help</Link><Link href="/responsible-play">Responsible play</Link><Link href="/terms">Terms</Link><Link href="/privacy">Privacy</Link></footer>
+    </main>
+  );
 }

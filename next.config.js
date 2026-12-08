@@ -11,6 +11,7 @@ const backendUrl = process.env.BACKEND_URL;
 
 const nextConfig = {
   reactStrictMode: true,
+  serverExternalPackages: ["pg"],
 
   // Strip console.log/warn from production bundles but keep console.error
   // so wallet connect errors remain visible in browser devtools.

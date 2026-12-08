@@ -1,0 +1,6 @@
+.arcadia-data/
+.env*
+.git/
+.next/
+node_modules/
+*.tsbuildinfo

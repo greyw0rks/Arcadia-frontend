@@ -4,6 +4,9 @@
   "private": true,
   "description": "Arcadia — the quiz arcade on Celo. Frontend UI; API proxied to arcadia-backend on Railway.",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/greyw0rks/Arcadia-frontend.git"
@@ -16,9 +19,15 @@
   "author": "greyw0rks",
   "license": "SEE LICENSE IN LICENSE",
   "dependencies": {
+    "@anchor-lang/core": "^1.2.2",
+    "@pm-amm/sdk": "^0.2.0",
     "@rainbow-me/rainbowkit": "^2.2.11",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0",
     "@tanstack/react-query": "^5.100.14",
+    "@vercel/blob": "^2.9.0",
     "next": "^16.2.7",
+    "pg": "^8.23.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "viem": "^2.52.0",
@@ -26,6 +35,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.16.0",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.2.16",
     "@types/react-dom": "^19.2.3",
     "typescript": "^5.6.0"

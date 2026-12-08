@@ -1,0 +1,301 @@
+import "server-only";
+
+import { utils } from "@anchor-lang/core";
+import { ComputeBudgetProgram, Connection, PublicKey, Transaction } from "@solana/web3.js";
+import { CU, decodeName, deriveMarketVault, PmAmmClient, randomU48 } from "@pm-amm/sdk";
+import type { ParsedTransactionWithMeta } from "@solana/web3.js";
+import type { Call, PredictEvidence, PredictReceipt, PredictTrade } from "./model";
+import type { MarketAccount, SwapDirection } from "@pm-amm/sdk";
+import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { currentPlayer } from "./auth";
+import { marketState, minOutput, quoteSwap } from "./pm-amm-quote";
+import { ForecastError, transact } from "./store";
+
+const program = new PublicKey("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
+const mint = new PublicKey("3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ");
+const rpcEndpoint = process.env.ARCADIA_DEVNET_RPC || "https://api.devnet.solana.com";
+const connection = new Connection(rpcEndpoint, { commitment: "confirmed", disableRetryOnRateLimit: true });
+const finalizedClient = PmAmmClient.readOnly(new Connection(rpcEndpoint, { commitment: "finalized", disableRetryOnRateLimit: true }), program, mint);
+const client = PmAmmClient.readOnly(connection, program, mint);
+let verifiedNetwork: Promise<void> | undefined;
+function ensureDevnet() {
+  verifiedNetwork ??= connection.getGenesisHash().then((hash) => {
+    if (hash !== "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG") throw new ForecastError("PREDICT RPC must connect to Solana devnet.", 503);
+  }).catch((error) => {
+    verifiedNetwork = undefined;
+    throw error;
+  });
+  return verifiedNetwork;
+}
+// Discriminator for the PREDICT PM-AMM swap instruction.
+const swapDiscriminator = Buffer.from([248, 198, 158, 145, 225, 117, 135, 200]);
+const claimDiscriminator = Buffer.from([161, 215, 24, 59, 14, 236, 242, 221]);
+const directions = ["usdcToYes", "usdcToNo", "yesToUsdc", "noToUsdc"] as const;
+
+function publicKey(address: string) {
+  try { return new PublicKey(address); } catch { throw new ForecastError("Invalid Solana account address."); }
+}
+
+function view(market: PublicKey, account: MarketAccount) {
+  const current = marketState(account);
+  return { id: market.toBase58(), name: decodeName(account.name) || "Outcome market", end: account.endTs.toNumber() * 1000, ...current };
+}
+
+async function accountFor(address: string) {
+  await ensureDevnet();
+  const market = publicKey(address);
+  const account = await client.fetchMarket(market);
+  if (!account || !account.collateralMint.equals(mint)) throw new ForecastError("This devnet test-collateral market was not found.", 404);
+  return { market, account };
+}
+
+export async function getOutcomeMarkets() {
+  await ensureDevnet();
+  const configured = process.env.ARCADIA_PM_AMM_MARKETS?.split(",").map((entry) => entry.trim()).filter(Boolean);
+  const discovered = configured?.length
+    ? await Promise.all(configured.map((address) => accountFor(address)))
+    : (await client.fetchAllMarkets()).filter(({ account }) => account.collateralMint.equals(mint)).map(({ publicKey: market, account }) => ({ market, account }));
+  return discovered.sort((a, b) => b.account.endTs.toNumber() - a.account.endTs.toNumber()).slice(0, 60).map(({ market, account }) => view(market, account));
+}
+
+export async function getOutcomeMarket(address: string) {
+  const { market, account } = await accountFor(address);
+  return view(market, account);
+}
+export async function getPosition(marketId: string, owner: string) {
+  const { market, account } = await accountFor(marketId);
+  const address = publicKey(owner);
+  const users = [mint, account.yesMint, account.noMint].map((token) => getAssociatedTokenAddressSync(token, address));
+  const vault = deriveMarketVault(program, market);
+  const accounts = await connection.getMultipleParsedAccounts([...users, vault]);
+  const quantities = accounts.value.map((item) => {
+    const data = item?.data;
+    if (!data || !("parsed" in data)) return 0;
+    return Number(data.parsed.info.tokenAmount.uiAmountString) || 0;
+  });
+  return { ...view(market, account), usdc: quantities[0], yes: quantities[1], no: quantities[2], vaultCollateral: quantities[3] };
+}
+
+function selectDirection(value: unknown): SwapDirection {
+  const direction = directions.find((entry) => entry === value);
+  if (!direction) throw new ForecastError("Choose a buy or sell direction.");
+  return direction;
+}
+
+function tokenDelta(tx: ParsedTransactionWithMeta, address: PublicKey, tokenMint: PublicKey) {
+  const index = tx.transaction.message.accountKeys.findIndex((key) => key.pubkey.equals(address));
+  const byMint = ({ accountIndex, mint: address }: { accountIndex: number; mint: string }) => accountIndex === index && address === tokenMint.toBase58();
+  const pre = tx.meta?.preTokenBalances?.find(byMint);
+  const post = tx.meta?.postTokenBalances?.find(byMint);
+  return BigInt(post?.uiTokenAmount.amount ?? 0) - BigInt(pre?.uiTokenAmount.amount ?? 0);
+}
+
+function swapFees(tx: ParsedTransactionWithMeta, index: number, recipients: PublicKey[]) {
+  const enabled = new Set(recipients.map((key) => key.toBase58()));
+  const inner = tx.meta?.innerInstructions?.find((entry) => entry.index === index);
+  return (inner?.instructions ?? []).reduce((total, instruction) => {
+    if (!("parsed" in instruction) || instruction.program !== "spl-token") return total;
+    const item = instruction.parsed;
+    const amount = item?.info?.tokenAmount?.amount ?? item?.info?.amount;
+    return (item?.type === "transfer" || item?.type === "transferChecked") && enabled.has(item.info?.destination)
+      && typeof amount === "string" && /^\d+$/.test(amount) ? total + BigInt(amount) : total;
+  }, 0n);
+}
+
+async function verifyActivity(action: "verify" | "verify-claim", raw: unknown, wallet: string, address: string) {
+  const signature = String(raw ?? "");
+  if (!/^[1-9A-HJ-NP-Za-km-z]{80,90}$/.test(signature)) throw new ForecastError("Enter a Solana transaction signature.");
+  const { market, account } = await accountFor(address);
+  const signer = publicKey(wallet);
+  const tx = await connection.getParsedTransaction(signature, { commitment: "finalized", maxSupportedTransactionVersion: 0 });
+  if (!tx) throw new ForecastError("Solana is still finalizing this transaction. Try verification again shortly.", 409);
+  const claim = action === "verify-claim";
+  const discriminator = claim ? claimDiscriminator : swapDiscriminator;
+  const programInstructions = tx.transaction.message.instructions.flatMap((ix, index) =>
+    ix.programId.equals(program) && "data" in ix ? [{ ix, index, data: Buffer.from(utils.bytes.bs58.decode(ix.data)) }] : [],
+  );
+  const [matched] = programInstructions;
+  if (!tx.meta || tx.meta.err || tx.blockTime === null || tx.blockTime === undefined
+    || !tx.transaction.message.accountKeys.some((key) => key.signer && key.pubkey.equals(signer))
+    || tx.transaction.message.instructions.some(({ programId }) =>
+      !programId.equals(program) && !programId.equals(ComputeBudgetProgram.programId) && !programId.equals(ASSOCIATED_TOKEN_PROGRAM_ID))
+    || programInstructions.length !== 1 || !matched.data.subarray(0, 8).equals(discriminator)
+    || !matched.ix.accounts[0]?.equals(signer) || !matched.ix.accounts[1]?.equals(market) || !matched.ix.accounts[2]?.equals(mint)
+    || !matched.ix.accounts[3]?.equals(account.yesMint) || !matched.ix.accounts[4]?.equals(account.noMint)) {
+    throw new ForecastError("The signature does not verify this PREDICT action by this wallet in this market.", 422);
+  }
+  const collateralAta = getAssociatedTokenAddressSync(mint, signer);
+  const collateral = tokenDelta(tx, collateralAta, mint);
+  let details: NonNullable<PredictReceipt["details"]>;
+  if (claim) {
+    const winnerMint = account.winningSide === 1 ? account.yesMint : account.noMint;
+    const winnerAta = getAssociatedTokenAddressSync(winnerMint, signer);
+    if (!matched.ix.accounts[8]?.equals(collateralAta) || collateral <= 0n || !account.resolved
+      || ![1, 2].includes(account.winningSide) || tokenDelta(tx, winnerAta, winnerMint) !== -collateral) {
+      throw new ForecastError("The transaction did not redeem winning tokens for matching collateral.", 422);
+    }
+    details = { kind: "claim", payout: collateral.toString() };
+  } else {
+    const direction = directions[matched.data[8]] as PredictTrade["direction"] | undefined;
+    if (!direction || matched.data.length !== 25 || !matched.ix.accounts[6]?.equals(collateralAta)) throw new ForecastError("This swap is outside Arcadia’s supported directions.", 422);
+    const buy = direction === "usdcToYes" || direction === "usdcToNo";
+    const isYes = direction === "usdcToYes" || direction === "yesToUsdc";
+    const outcomeMint = isYes ? account.yesMint : account.noMint;
+    const outcomeAta = getAssociatedTokenAddressSync(outcomeMint, signer);
+    const outcome = tokenDelta(tx, outcomeAta, outcomeMint);
+    const input = matched.data.readBigUInt64LE(9);
+    // PREDICT waives the creator share when the trader is also the market creator.
+    const creatorKeepsShare = account.authority.equals(signer) && matched.ix.accounts[10]?.equals(program);
+    const creatorShare = creatorKeepsShare ? (input * 200n / 10_000n) / 2n : 0n;
+    if (!matched.ix.accounts[isYes ? 7 : 8]?.equals(outcomeAta)
+      || (buy ? collateral !== -(input - creatorShare) || outcome <= 0n : outcome !== -input || collateral <= 0n)) {
+      throw new ForecastError("Wallet token balances do not match the signed swap.", 422);
+    }
+    if (!tx.meta.innerInstructions) throw new ForecastError("Solana did not return the inner transfers needed to index these fees.", 503);
+    const fees = swapFees(tx, matched.index, matched.ix.accounts.slice(9, 11).filter((key) => !key.equals(program) && !key.equals(collateralAta)));
+    details = { kind: "swap", direction, collateral: (buy ? -collateral : collateral).toString(),
+      outcome: (buy ? outcome : -outcome).toString(), fees: fees.toString() };
+  }
+  const receipt: PredictReceipt = { signature, wallet, market: market.toBase58(), slot: tx.slot, time: tx.blockTime * 1000, details };
+  return { receipt, marketEnd: account.endTs.toNumber() * 1000, resolved: account.resolved };
+}
+
+export async function resolvePredictCalls(calls: Call[], now: number) {
+  const grouped = new Map<string, Call[]>();
+  for (const call of calls) {
+    const matching = grouped.get(call.market) ?? [];
+    matching.push(call);
+    grouped.set(call.market, matching);
+  }
+  const outcomes = await Promise.all([...grouped.entries()].slice(0, 12).map(async ([market, positions]) => {
+    const verified = await settlementAccount(market);
+    if (!verified) return [];
+    return positions.flatMap((call) => {
+      if (verified.end !== call.settlesAt) return [];
+      const evidence: PredictEvidence = { provider: "PREDICT", url: `https://solscan.io/account/${market}?cluster=devnet`,
+        signature: call.id, observedAt: now };
+      return [{ id: call.id, result: verified.result, evidence }];
+    });
+  }));
+  return outcomes.flat();
+}
+
+const lastSettlementReads = new Map<string, { until: number; result: ReturnType<typeof readSettlement> }>();
+async function readSettlement(market: string) {
+  try {
+    await ensureDevnet();
+    const account = await finalizedClient.fetchMarket(publicKey(market));
+    if (!account || !account.collateralMint.equals(mint)) return null;
+    const result = account.winningSide === 1 ? "Yes" as const : account.winningSide === 2 ? "No" as const : null;
+    return account.resolved && result ? { result, end: account.endTs.toNumber() * 1000 } : null;
+  } catch {
+    return null;
+  }
+}
+function settlementAccount(market: string) {
+  const now = Date.now();
+  for (const [id, entry] of lastSettlementReads) if (entry.until <= now) lastSettlementReads.delete(id);
+  const previous = lastSettlementReads.get(market);
+  if (previous) return previous.result;
+  const result = readSettlement(market);
+  lastSettlementReads.set(market, { until: now + 12_000, result });
+  return result;
+}
+
+export async function pmAmmAction(action: string, input: Record<string, unknown>, key: string | null) {
+  const player = await transact((state) => currentPlayer(state, key), false);
+  if (!player) throw new ForecastError("Sign in with a Solana wallet to continue.", 401);
+  await ensureDevnet();
+  const signer = publicKey(player.address);
+  const address = String(input.market ?? "");
+  if (action === "verify" || action === "verify-claim") {
+    const signature = String(input.signature ?? "");
+    const existing = await transact((state) => state.onchain[signature], false);
+    if (existing?.details && existing.wallet === player.address && existing.market === address
+      && existing.details.kind === (action === "verify" ? "swap" : "claim")) return existing;
+    const { receipt, marketEnd, resolved } = await verifyActivity(action, signature, player.address, address);
+    return transact((state) => {
+      const detail = receipt.details;
+      const eligibleBuy = detail?.kind === "swap" && (detail.direction === "usdcToYes" || detail.direction === "usdcToNo");
+      const marketCallExists = Object.values(state.calls).some((call) =>
+        call.asset === "predict" && call.player === player.address && call.market === address,
+      );
+      // Only finalized purchases verified while the market is open can enter competition.
+      if (!state.onchain[receipt.signature] && eligibleBuy && !resolved && Date.now() < marketEnd && receipt.time < marketEnd && !marketCallExists) {
+        state.calls[receipt.signature] = { id: receipt.signature, player: player.address, market: address, asset: "predict",
+          confidence: 65, side: detail.direction === "usdcToYes" ? "Yes" : "No",
+          placedAt: receipt.time, startsAt: receipt.time, settlesAt: marketEnd };
+      }
+      state.onchain[receipt.signature] = receipt;
+      return receipt;
+    });
+  }
+
+  const permitted = process.env.ARCADIA_ADMIN_WALLETS?.split(",").some((entry) => entry.trim() === player.address);
+  const transaction = new Transaction();
+  let marketId = address;
+  function prepareOutcomeAccounts(account: MarketAccount) {
+    for (const outcomeMint of [account.yesMint, account.noMint]) {
+      transaction.add(createAssociatedTokenAccountIdempotentInstruction(signer, getAssociatedTokenAddressSync(outcomeMint, signer), signer, outcomeMint));
+    }
+  }
+  if (action === "create") {
+    if (!permitted) throw new ForecastError("Market creation requires an authorized wallet.", 403);
+    const name = String(input.name ?? "").trim();
+    const minutes = Number(input.minutes);
+    if (!name || Buffer.byteLength(name, "utf8") > 64 || !Number.isInteger(minutes) || minutes < 5 || minutes > 43200) throw new ForecastError("Use a question of 64 bytes or fewer and a lifetime of 5–43200 minutes.");
+    // Leave enough time to sign and submit a minimum-duration market.
+    const minimumSigningBuffer = minutes === 5 ? 60 : 0;
+    const id = randomU48();
+    marketId = client.marketPda(id).toBase58();
+    transaction.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }), await client.ix.initializeMarket({
+      authority: signer, marketId: id, name, endTs: Math.floor(Date.now() / 1000) + minutes * 60 + minimumSigningBuffer, initialPriceBps: 5000, collateralMint: mint,
+    }));
+  } else {
+    const { market, account } = await accountFor(address);
+    if (action === "claim") {
+      if (!account.resolved || account.winningSide < 1 || account.winningSide > 2) throw new ForecastError("This market has no claimable result.", 409);
+      const winnerMint = account.winningSide === 1 ? account.yesMint : account.noMint;
+      const winnerAta = getAssociatedTokenAddressSync(winnerMint, signer);
+      const { value } = await connection.getParsedAccountInfo(winnerAta);
+      const parsed = value?.data;
+      const amount = BigInt(parsed && "parsed" in parsed ? parsed.parsed.info.tokenAmount.amount : "0");
+      if (amount <= 0n) throw new ForecastError("This wallet has no winning outcome tokens to claim.", 409);
+      transaction.add(createAssociatedTokenAccountIdempotentInstruction(signer, getAssociatedTokenAddressSync(mint, signer), signer, mint));
+      prepareOutcomeAccounts(account);
+      transaction.add(await client.ix.claimWinnings({ signer, market, amount, collateralMint: mint }));
+    } else if (action === "settle") {
+      if (!permitted || !account.authority.equals(signer)) throw new ForecastError("Only the authorized market resolver can settle.", 403);
+      if (account.resolved || account.endTs.toNumber() * 1000 > Date.now() || (input.side !== "yes" && input.side !== "no")) throw new ForecastError("This market cannot settle yet.");
+      transaction.add(await client.ix.resolveMarket({ signer, market, side: input.side }));
+    } else if (action === "liquidity") {
+      const amount = Math.round(Number(input.amount) * 1_000_000);
+      if (!Number.isSafeInteger(amount) || amount < 10_000 || amount > 1_000_000_000) throw new ForecastError("Enter between 0.01 and 1000 mUSDC.");
+      transaction.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }));
+      prepareOutcomeAccounts(account);
+      transaction.add(await client.ix.depositLiquidity({ signer, market, amount, collateralMint: mint }));
+    } else if (action === "quote" || action === "swap") {
+      const direction = selectDirection(input.direction);
+      const amount = Math.round(Number(input.amount) * 1_000_000);
+      const bps = Number(input.slippage);
+      if (!Number.isSafeInteger(amount) || amount < 10_000 || amount > 1_000_000_000 || !Number.isInteger(bps) || bps < 1 || bps > 500) throw new ForecastError("Enter 0.01–1000 units and 1–500 bps slippage.");
+      const price = quoteSwap(account, direction, amount);
+      const minimum = minOutput(price, bps);
+      if (!Number.isSafeInteger(minimum) || minimum <= 0) throw new ForecastError("This market cannot quote the requested order.");
+      if (action === "quote") return { out: price.out, fee: price.fee, minimum };
+      const approvedMinimum = Number(input.minimum);
+      if (!Number.isSafeInteger(approvedMinimum) || approvedMinimum <= 0 || approvedMinimum > price.out) throw new ForecastError("Quote changed. Review a fresh quote before signing.", 409);
+      transaction.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }));
+      prepareOutcomeAccounts(account);
+      transaction.add(await client.ix.swap({
+        signer, market, direction, amountIn: amount, minOutput: approvedMinimum, creatorAuthority: account.authority, collateralMint: mint,
+      }));
+    } else {
+      throw new ForecastError("Unknown PREDICT operation.", 404);
+    }
+  }
+  const block = await connection.getLatestBlockhash("confirmed");
+  transaction.feePayer = signer;
+  transaction.recentBlockhash = block.blockhash;
+  return { ...block, market: marketId, data: transaction.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64") };
+}

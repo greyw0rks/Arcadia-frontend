@@ -16,15 +16,16 @@ const mono = Space_Mono({
   variable: "--font-mono",
 });
 
+const isCelo = process.env.NEXT_PUBLIC_CHAIN === "celo";
+
 export const metadata: Metadata = {
-  title: "Arcadia — quiz arcade on Celo",
-  description: "Stake USDm, USDC or USDT on Celo. Answer questions. Win on-chain.",
-  icons: {
-    icon: [
-      { url: "/favicon.ico", sizes: "any" },
-      { url: "/logo.svg", type: "image/svg+xml" },
-    ],
+  title: isCelo ? "Arcadia — quiz arcade on Celo" : "Arcadia | Predict. Compete. Ascend.",
+  description: isCelo ? "Stake USDm, USDC or USDT on Celo. Answer questions. Win on-chain." : "Forecast outcomes and compete in Arcadia’s open-market Arena.",
+  icons: isCelo ? {
+    icon: [{ url: "/favicon.ico", sizes: "any" }, { url: "/logo.svg", type: "image/svg+xml" }],
     apple: "/logo.svg",
+  } : {
+    icon: [{ url: "/arcadia-tab-icon.svg", type: "image/svg+xml", sizes: "any" }],
   },
 };
 

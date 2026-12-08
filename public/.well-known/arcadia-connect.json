@@ -1,0 +1,12 @@
+{
+  "name": "Arcadia",
+  "website": "https://arcadia.uno",
+  "network": "solana",
+  "openapi": "https://arcadia.uno/v1/openapi.json",
+  "referenceInterfaces": {
+    "phantom": "https://arcadia.uno/connect/phantom",
+    "solflare": "https://arcadia.uno/connect/solflare"
+  },
+  "profileEmbed": "https://arcadia.uno/embed/{wallet}",
+  "integrationStatus": "browser-integration-available; native-placement-requires-provider-review"
+}

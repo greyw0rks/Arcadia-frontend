@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ConnectControl } from "../../../components/ConnectControl";
 import { useAccount } from "wagmi";
+import { Forecasting } from "../../forecasting/forecasting";
 import { BottomNav } from "../../../components/BottomNav";
 
 interface UserProfile {
@@ -27,6 +28,12 @@ interface UserProfile {
 }
 
 export default function ProfilePage() {
+  const { address } = useParams<{ address: string }>();
+  if (/^0x[a-f0-9]{40}$/i.test(address)) return <ArcadeProfilePage />;
+  return <Forecasting screen={`profile/${address}`} />;
+}
+
+function ArcadeProfilePage() {
   const params = useParams();
   const router = useRouter();
   const { address: connectedAddress } = useAccount();
