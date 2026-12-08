@@ -66,6 +66,7 @@ export interface Evidence {
   high?: number;
   low?: number;
   volume?: number;
+  benchmark?: { pair: string; open: number; close: number };
 }
 export const eventCategories = ["Macro", "Governance", "Science", "Technology", "Sports", "Esports", "World", "Liquidations", "Token Launches", "DeFi", "Solana Ecosystem", "Tokenized Equities", "Commodities", "Entertainment", "Community", "Custom"] as const;
 export type EventCategory = (typeof eventCategories)[number];

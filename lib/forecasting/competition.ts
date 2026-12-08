@@ -7,7 +7,7 @@ import { applyResult, award, notify } from "./market-results";
 import { claimQuest, playerQuests } from "./quests";
 import { avatars } from "./model";
 import { publicGuildStandings, settleTeamBattles, summarizeBattle, teamAction } from "./teams";
-import { buildMarketId, feedFresh, priceRuleFor, readFeed, resolveDue, schedule } from "./feed";
+import { alignedPriceFeeds, buildMarketId, comparativeBenchmark, feedFresh, priceRuleFor, readFeed, resolveDue, schedule } from "./feed";
 import { assets, duelModes, duelScores, durations, grace, marketDurations, minute, rankName, stats } from "./model";
 import { asPriceFormat, priceSides } from "./price-formats";
 import type { PriceRule } from "./price-formats";
@@ -182,10 +182,16 @@ export async function performAction(name: string, body: Record<string, unknown>,
     const asset = assets.find((entry) => entry.id === match?.[1])?.id;
     const format = asPriceFormat(match?.[4] ?? "direction");
     if (!asset || !format || !duration || startsAt <= now || startsAt % minute) throw new ForecastError("This round is closed. Refresh the market.", 409);
-    const feed = await readFeed(asset, duration).catch(() => null);
+    const [feed, benchmark] = await Promise.all([
+      readFeed(asset, duration).catch(() => null),
+      format === "comparative" ? readFeed(comparativeBenchmark(asset), duration).catch(() => null) : null,
+    ]);
     if (!feed || !feedFresh(feed, duration, Date.now())) throw new ForecastError("The price feed is stale. Calls are paused for this market.", 503);
     if ((startsAt !== schedule(now, duration, feed) && startsAt !== schedule(now - 15_000, duration, feed)) || buildMarketId(asset, startsAt, duration, format) !== body.market) throw new ForecastError("The market advanced. Refresh the round.", 409);
-    const rule = priceRuleFor(feed, startsAt, duration, format);
+    if (format === "comparative" && (!benchmark || !alignedPriceFeeds(feed, benchmark, now, duration))) {
+      throw new ForecastError("Both Kraken feeds must be current and aligned for relative performance calls.", 503);
+    }
+    const rule = priceRuleFor(feed, startsAt, duration, format, asset);
     if (!rule) throw new ForecastError("A committed reference for this format is unavailable.", 503);
     if (format !== "direction" && body.publishedRule !== JSON.stringify(rule)) throw new ForecastError("The published rule changed. Refresh the market and review the latest terms.", 409);
     verifiedMarket = { asset, startsAt, duration, rule };
@@ -212,7 +218,7 @@ export async function performAction(name: string, body: Record<string, unknown>,
     }
     if (name === "call" && verifiedMarket) {
       const { asset, startsAt, duration, rule } = verifiedMarket;
-      if (state.pausedAssets.includes(asset)) throw new ForecastError("An operator paused new calls for this market.", 503);
+      if (state.pausedAssets.includes(asset) || (rule.format === "comparative" && state.pausedAssets.includes(rule.benchmark))) throw new ForecastError("An operator paused new calls for this market.", 503);
       if (startsAt <= Date.now()) throw new ForecastError("This round has closed.", 409);
       const market = buildMarketId(asset, startsAt, duration, rule.format);
       const sides = priceSides(rule.format);

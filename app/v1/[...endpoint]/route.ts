@@ -54,7 +54,7 @@ export async function GET(request: NextRequest, { params }: Context) {
       if (!duration || !format) throw new ForecastError("Unsupported duration or format.");
       const asset = assets.find((item) => item.id === id?.split("-")[0])?.id;
       const [live, paused] = await Promise.all([liveMarkets(Date.now(), duration, asset, format), transact((state) => state.pausedAssets, false).catch((): Asset[] => [])]);
-      const markets = live.map((market) => paused.includes(market.asset) ? { ...market, available: false } : market);
+      const markets = live.map((market) => paused.includes(market.asset) || (market.rule?.format === "comparative" && paused.includes(market.rule.benchmark)) ? { ...market, available: false } : market);
       if (!id) return publicJson(markets);
       const market = markets.find((item) => item.asset === id || item.id === id);
       if (market) return publicJson(market);

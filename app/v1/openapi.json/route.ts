@@ -1,10 +1,11 @@
+import { priceFormats } from "../../../lib/forecasting/price-formats";
 const ok = { description: "Successful response", content: { "application/json": { schema: { type: "object", additionalProperties: true } } } };
 const list = { description: "Successful response", content: { "application/json": { schema: { type: "array", items: { type: "object", additionalProperties: true } } } } };
 const id = { name: "id", in: "path", required: true, schema: { type: "string" } };
 const wallet = { ...id, name: "wallet" };
 const marketFilters = [
   { name: "duration", in: "query", schema: { type: "integer", enum: [1, 5, 15, 30, 60, 240, 1440, 10080, 43200] } },
-  { name: "format", in: "query", schema: { type: "string", enum: ["direction", "threshold", "target", "range", "volatility", "volume"] } },
+  { name: "format", in: "query", schema: { type: "string", enum: Object.keys(priceFormats) } },
 ];
 
 export function GET() {

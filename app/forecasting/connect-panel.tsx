@@ -77,7 +77,7 @@ export const information: Record<string, [string, string][]> = {
     ["Browser storage and services", "Practice progress and appearance choices use local browser storage. Kraken supplies price candles. Solana RPC is used to look up devnet accounts and submit wallet-authorized transactions."],
   ],
   "market-rules": [
-    ["Authoritative source", "Free-play price calls use committed Kraken OHLC and volume for the selected period. The terminal publishes the decision rule and any fixed target before entry. Up/Down compares open to close and Above/Below compares the close to the strike. Equality voids those two formats. Price Target, Price Range, Volatility, and Volume Target use the corresponding published bounds."],
+    ["Authoritative source", "Free-play price calls use committed Kraken OHLC and volume for the selected period. The terminal publishes the decision rule and any fixed target before entry. Up/Down compares open to close and Above/Below compares the close to the strike. Equality voids those two formats. Target, range, volatility, volume, breakout, breakdown, and percentage change use the published thresholds. Relative Performance compares the selected asset and its benchmark over matching committed candles. It stays pending while either candle is missing, subject to the standard data expiry."],
     ["Cutoff and settlement", "Entries must be recorded before the round opens. Delayed candles can settle inside the duel’s published grace period. A missing candle eventually voids the call."],
     ["Evidence", "The wallet’s call history records the candle time and the open and close once resolved."],
   ],

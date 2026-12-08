@@ -76,7 +76,20 @@ export function buildMarketId(asset: Asset, startsAt: number, duration: MarketDu
   return duration === 1 ? base : `${base}-${duration}`;
 }
 
-export function priceRuleFor(feed: Feed | null, startsAt: number, duration: MarketDuration, format: PriceFormat) {
+export function comparativeBenchmark(asset: Asset): Asset {
+  return asset === "btc" ? "sol" : "btc";
+}
+
+export function alignedPriceFeeds(feed: Feed, benchmark: Feed, now: number, duration: MarketDuration) {
+  return feedFresh(feed, duration, now) && feedFresh(benchmark, duration, now)
+    && schedule(now, duration, feed) === schedule(now, duration, benchmark);
+}
+
+export function priceRuleFor(feed: Feed | null, startsAt: number, duration: MarketDuration, format: PriceFormat, asset: Asset) {
+  if (format === "comparative") {
+    const benchmark = assets.find((item) => item.id === comparativeBenchmark(asset))!;
+    return { format, benchmark: benchmark.id, benchmarkName: benchmark.name } as const;
+  }
   // The reference must already be committed when this round first becomes
   // available. Use the same historical candle throughout its call window.
   const referenceTime = startsAt - 2 * duration * minute;
@@ -88,9 +101,12 @@ export function priceRuleFor(feed: Feed | null, startsAt: number, duration: Mark
 
 export async function liveMarkets(now = Date.now(), duration: MarketDuration = 1, only?: Asset, format: PriceFormat = "direction") {
   return Promise.all(assets.filter((asset) => !only || asset.id === only).map(async (asset) => {
-    const feed = await readFeed(asset.id, duration).catch(() => null);
+    const [feed, benchmark] = await Promise.all([
+      readFeed(asset.id, duration).catch(() => null),
+      format === "comparative" ? readFeed(comparativeBenchmark(asset.id), duration).catch(() => null) : null,
+    ]);
     const startsAt = schedule(now, duration, feed ?? undefined);
-    const rule = priceRuleFor(feed, startsAt, duration, format);
+    const rule = priceRuleFor(feed, startsAt, duration, format, asset.id);
     const candles = feed ? seriesFor(feed, duration).slice(-90) : [];
     const last = candles.at(-1);
     const history = candles.slice(-40).map((candle) => candle.close);
@@ -98,7 +114,8 @@ export async function liveMarkets(now = Date.now(), duration: MarketDuration = 1
       ...asset, id: buildMarketId(asset.id, startsAt, duration, format), asset: asset.id, startsAt, duration, format, rule,
       settlesAt: startsAt + duration * minute, interval: durationLabels[duration], candles, history,
       price: last?.close ?? null, change: last ? (last.close - last.open) / last.open : null,
-      asOf: feed?.asOf ?? null, available: Boolean(feed && rule && feedFresh(feed, duration, now)),
+      asOf: feed?.asOf ?? null, available: Boolean(feed && rule && (rule.format === "comparative"
+        ? benchmark && alignedPriceFeeds(feed, benchmark, now, duration) : feedFresh(feed, duration, now))),
     };
   }));
 }
@@ -106,22 +123,34 @@ export async function liveMarkets(now = Date.now(), duration: MarketDuration = 1
 export async function resolveDue(calls: Call[], now: number) {
   const due = calls.filter((call): call is Call & { asset: Asset } => call.asset !== "event" && call.asset !== "predict" && !call.result && call.settlesAt + 5000 <= now);
   const feeds = new Map<string, Promise<Map<number, Candle>>>();
-  for (const call of due) {
-    const duration = call.duration ?? 1;
-    const key = `${call.asset}:${duration}`;
+  function load(asset: Asset, duration: MarketDuration) {
+    const key = `${asset}:${duration}`;
     if (!feeds.has(key)) {
-      feeds.set(key, readFeed(call.asset, duration).then((feed) =>
+      feeds.set(key, readFeed(asset, duration).then((feed) =>
         new Map(seriesFor(feed, duration).map((candle) => [candle.time, candle])),
       ).catch(() => new Map()));
     }
   }
+  for (const call of due) {
+    const duration = call.duration ?? 1;
+    load(call.asset, duration);
+    if (call.priceRule?.format === "comparative") load(call.priceRule.benchmark, duration);
+  }
   const results = await Promise.all(due.map(async (call) => {
     const duration = call.duration ?? 1;
-    const candle = (await feeds.get(`${call.asset}:${duration}`))?.get(call.startsAt);
-    if (candle) {
-      const result: Result = settlePriceRule(call.priceRule ?? { format: "direction" }, candle);
+    const rule = call.priceRule ?? { format: "direction" };
+    const base = feeds.get(`${call.asset}:${duration}`);
+    const other = rule.format === "comparative" ? feeds.get(`${rule.benchmark}:${duration}`) : undefined;
+    const [candles, benchmarks] = await Promise.all([base, other]);
+    const candle = candles?.get(call.startsAt);
+    const benchmark = benchmarks?.get(call.startsAt);
+    if (candle && (rule.format !== "comparative" || benchmark)) {
+      const result: Result = settlePriceRule(rule, candle, benchmark);
       const evidence: Evidence = { provider: "Kraken", pair: assets.find((item) => item.id === call.asset)!.pair,
         candleAt: candle.time, duration, open: candle.open, close: candle.close, high: candle.high, low: candle.low, volume: candle.volume };
+      if (rule.format === "comparative" && benchmark) {
+        evidence.benchmark = { pair: assets.find((item) => item.id === rule.benchmark)!.pair, open: benchmark.open, close: benchmark.close };
+      }
       return { id: call.id, result, evidence };
     }
     if (now - call.settlesAt >= Math.max(12 * 60 * minute, duration * minute)) return { id: call.id, result: "Void" as const };

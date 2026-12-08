@@ -1,3 +1,5 @@
+import type { Asset } from "./model";
+
 export const priceFormats = {
   direction: "Up / Down",
   threshold: "Above / Below",
@@ -7,6 +9,7 @@ export const priceFormats = {
   breakout: "Breakout",
   breakdown: "Breakdown",
   change: "Percentage Change",
+  comparative: "Relative Performance",
   volume: "Volume Target",
 } as const;
 
@@ -16,6 +19,7 @@ export type PriceSide = "Up" | "Down" | "Above" | "Below" | "Yes" | "No";
 type Reference = { referenceAt: number; referenceClose: number };
 export type PriceRule =
   | { format: "direction" }
+  | { format: "comparative"; benchmark: Asset; benchmarkName: string }
   | (Reference & { format: "threshold" | "target" | "breakout" | "breakdown"; threshold: number })
   | (Reference & { format: "range"; lower: number; upper: number })
   | { format: "volatility" | "change"; threshold: number }
@@ -35,6 +39,7 @@ export function priceSides(format: PriceFormat): readonly PriceSide[] {
 
 export function buildPriceRule(format: PriceFormat, candle?: PriceCandle): PriceRule | null {
   if (format === "direction") return { format };
+  if (format === "comparative") return null;
   if (format === "volatility" || format === "change") return { format, threshold: .01 };
   if (!candle) return null;
   const reference = { referenceAt: candle.time, referenceClose: candle.close };
@@ -45,12 +50,20 @@ export function buildPriceRule(format: PriceFormat, candle?: PriceCandle): Price
   return candle.volume > 0 ? { ...reference, format, threshold: candle.volume } : null;
 }
 
-export function settlePriceRule(rule: PriceRule, candle: PriceCandle): PriceSide | "Void" {
+export function settlePriceRule(rule: PriceRule, candle: PriceCandle, benchmark?: PriceCandle): PriceSide | "Void" {
   switch (rule.format) {
     case "direction":
       return candle.close === candle.open ? "Void" : candle.close > candle.open ? "Up" : "Down";
     case "threshold":
       return candle.close === rule.threshold ? "Void" : candle.close > rule.threshold ? "Above" : "Below";
+    case "comparative": {
+      if (!benchmark || benchmark.time !== candle.time) return "Void";
+      const assetReturn = candle.close / candle.open;
+      const benchmarkReturn = benchmark.close / benchmark.open;
+      const difference = assetReturn - benchmarkReturn;
+      if (Math.abs(difference) <= Number.EPSILON * Math.max(assetReturn, benchmarkReturn) * 4) return "Void";
+      return difference > 0 ? "Yes" : "No";
+    }
     case "target":
       return candle.high >= rule.threshold ? "Yes" : "No";
     case "breakout":
@@ -75,6 +88,8 @@ export function describePriceRule(rule: PriceRule, asset: string, symbol: string
   switch (rule.format) {
     case "direction": return { question: `Will ${asset} close above its opening price?`, condition: "Close above open resolves Up. Close below open resolves Down. Equality voids the round." };
     case "threshold": return { question: `Will ${asset} close above or below ${dollar.format(rule.threshold)}?`, condition: "Compare the closing price with the displayed strike. Equality voids the round." };
+    case "comparative": return { question: `Will ${asset} outperform ${rule.benchmarkName} this round?`,
+      condition: "Compare each asset’s percentage price change from its own round open to close. Yes if the selected asset performs better. No if the benchmark performs better. A tie voids the round." };
     case "target": return { question: `Will ${asset} reach ${dollar.format(rule.threshold)} during the round?`, condition: "Yes if the candle high reaches or exceeds the target, including at the open. Otherwise No." };
     case "breakout": return { question: `Will ${asset} exceed the reference high of ${dollar.format(rule.threshold)}?`, condition: "Yes if the committed round high strictly exceeds the reference high." };
     case "breakdown": return { question: `Will ${asset} fall below the reference low of ${dollar.format(rule.threshold)}?`, condition: "Yes if the committed round low is strictly below the reference low." };
