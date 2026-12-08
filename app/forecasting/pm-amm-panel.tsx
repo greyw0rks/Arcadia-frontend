@@ -33,6 +33,7 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
   const asset = assets.find((entry) => entry.id === assetFilter);
   const assetQuery = asset ? "?asset=" + asset.id : "";
   const [market, setMarket] = useState("");
+  const [cardLimit, setCardLimit] = useState(6);
   const [op, setOp] = useState("usdcToYes");
   const [amount, setAmount] = useState("1");
   const [liquidity, setLiquidity] = useState("6");
@@ -44,16 +45,19 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
   const [receipt, setReceipt] = useState<ActivityReceipt>();
 
   const markets = useQuery({ queryKey: ["pm-markets", asset?.id], queryFn: () => request<Market[]>("pm-amm" + assetQuery), retry: 1, staleTime: 20_000, refetchInterval: portfolio ? false : 30_000 });
-  const linked = useQuery({ queryKey: ["pm-market-detail", linkedMarket], queryFn: () => request<Market>(`pm-amm/${linkedMarket}`),
-    enabled: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(linkedMarket), retry: false });
   const catalog = markets.data ?? [];
+  const requestedMarket = market || linkedMarket;
+  const linked = useQuery({ queryKey: ["pm-market-detail", requestedMarket], queryFn: () => request<Market>("pm-amm/" + requestedMarket),
+    enabled: !portfolio && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(requestedMarket) && !catalog.some(({ id }) => id === requestedMarket), retry: false });
   const held = portfolio && player ? [...new Set(receipts.filter((item) => item.wallet === player.address).map((item) => item.market))] : [];
   const choices = linked.data && !catalog.some((entry) => entry.id === linked.data?.id) ? [linked.data, ...catalog] : catalog;
   const id = portfolio ? held.find((entry) => entry === market) ?? held[0]
-    : choices.find((entry) => entry.id === market)?.id || linked.data?.id || choices.find((entry) => entry.automaticSettlement && !entry.resolved && !entry.expired && entry.x + entry.y > 0)?.id
+    : choices.find((entry) => entry.id === requestedMarket)?.id || linked.data?.id || choices.find((entry) => entry.automaticSettlement && !entry.resolved && !entry.expired && entry.x + entry.y > 0)?.id
     || choices.find((entry) => !entry.resolved && !entry.expired && entry.x + entry.y > 0)?.id || choices[0]?.id;
   const position = useQuery({ queryKey: ["pm-position", id, player?.address], queryFn: () => request<Position>(`pm-amm/${id}/${player?.address}`), enabled: Boolean(id && player), retry: false, refetchInterval: 30_000 });
   const selected = position.data ?? choices.find((entry) => entry.id === id);
+  const visibleCards = choices.slice(0, cardLimit);
+  if (selected && !visibleCards.some((entry) => entry.id === selected.id)) visibleCards.unshift(selected);
   const cash = id && player ? predictCashFlow(receipts, id, player.address) : undefined;
   const settledCash = position.data?.resolved && position.data.winner && position.data[position.data.winner] === 0;
   const hasCash = cash && (cash.spent > 0n || cash.sales > 0n || cash.redemptions > 0n);
@@ -112,6 +116,7 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
       const indexed = operation === "swap" || operation === "claim";
       if (indexed) {
         setReceipt(item);
+        setMarket(prepared.market);
         setQuote(undefined);
       }
       const status = await connection.confirmTransaction({ signature, blockhash: prepared.blockhash, lastValidBlockHeight: prepared.lastValidBlockHeight }, indexed ? "finalized" : "confirmed");
@@ -153,10 +158,26 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
     {portfolio && held.length > 0 && <label className={styles.field}>Your outcome markets<select value={id} onChange={(event) => setMarket(event.target.value)}>
       {held.map((entry) => <option key={entry} value={entry}>{choices.find((choice) => choice.id === entry)?.name ?? (selected?.id === entry ? selected.name : entry)}</option>)}
     </select></label>}
-    {!portfolio && choices.length > 0 && <label className={styles.field}>Outcome market<select value={id} onChange={(event) => { setMarket(event.target.value); setQuote(undefined); }}>
-      {choices.map((item) => <option key={item.id} value={item.id}>{item.name}{item.automaticSettlement ? " · Automatic settlement" : ""} · {item.resolved ? "Resolved" : item.expired ? "Awaiting resolution" : "Open"}</option>)}
-    </select></label>}
-    {selected && <article className={styles.card}>
+    {!portfolio && visibleCards.length > 0 && <section className={styles.pmMarketPicker} aria-labelledby="pm-amm-markets">
+      <h2 id="pm-amm-markets">Outcome markets</h2>
+      <div className={styles.pmMarketGrid}>
+        {visibleCards.map((entry) => {
+          const item = selected?.id === entry.id ? selected : entry;
+          const yes = Math.round(item.price * 100);
+          return <button type="button" key={item.id} className={styles.pmMarketCard} aria-pressed={item.id === id}
+            aria-controls="pm-amm-order" disabled={pending} onClick={() => { setMarket(item.id); setQuote(undefined); }}>
+            <strong>{item.name}</strong>
+            <span className={styles.pmMarketStatus}>
+              {item.resolved ? "Resolved" : item.expired ? "Awaiting resolution" : item.x + item.y > 0 ? "Open" : "Needs liquidity"}
+              {item.automaticSettlement && <span>Automatic settlement</span>}
+            </span>
+            <span className={styles.pmMarketPrices}><span>Yes <b>{yes}%</b></span><span>No <b>{100 - yes}%</b></span></span>
+          </button>;
+        })}
+      </div>
+      {choices.length > cardLimit && <button type="button" onClick={() => setCardLimit((current) => current + 6)}>Show more markets</button>}
+    </section>}
+    {selected && <article id="pm-amm-order" className={styles.card}>
       <div className={styles.split}><h2>{selected.name}</h2><a href={`https://solscan.io/account/${selected.id}?cluster=devnet`} target="_blank" rel="noreferrer">Market account ↗</a></div>
       <div className={styles.stats}><div><strong>{Math.round(selected.price * 100)}%</strong><small>Implied Yes price</small></div><div><strong>{Math.round((1 - selected.price) * 100)}%</strong><small>Implied No price</small></div><div><strong>{((selected.x + selected.y) / 1e6).toFixed(2)}</strong><small>Curve reserves</small></div></div>
       {position.data && <p>mUSDC {position.data.usdc.toFixed(2)} · Yes {position.data.yes.toFixed(2)} · No {position.data.no.toFixed(2)} · Vault {position.data.vaultCollateral.toFixed(2)} mUSDC</p>}

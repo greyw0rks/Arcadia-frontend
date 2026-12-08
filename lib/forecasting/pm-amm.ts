@@ -89,13 +89,16 @@ export async function getOutcomeMarkets(assetId?: string) {
     ? await Promise.all(configured.map((address) => accountFor(address)))
     : (await client.fetchAllMarkets()).filter(({ account }) => account.collateralMint.equals(mint)).map(({ publicKey: market, account }) => ({ market, account }));
   const states = discovered.map(({ market, account }) => view(market, account));
-  if (!asset) return states.sort((a, b) => b.end - a.end).slice(0, 60);
+  const managedFirst = (market: ReturnType<typeof view>) =>
+    Number(market.automaticSettlement && !market.expired && !market.resolved && market.lEff > 0);
+  const byManaged = (a: ReturnType<typeof view>, b: ReturnType<typeof view>) => managedFirst(b) - managedFirst(a);
+  if (!asset) return states.sort((a, b) => byManaged(a, b) || b.end - a.end).slice(0, 60);
   return states.filter(({ name }) => {
     // PYTH also names an oracle. Require an explicit token or trading pair.
     if (asset.id === "pyth") return /\b(?:PYTH\s*\/\s*USD|Pyth Network)\b/i.test(name);
     const words = " " + name.toLowerCase().split(/[^a-z0-9]+/).join(" ") + " ";
     return words.includes(" " + asset.id + " ") || words.includes(" " + asset.name.toLowerCase() + " ");
-  }).sort((a, b) => Number(a.resolved || a.expired) - Number(b.resolved || b.expired)
+  }).sort((a, b) => byManaged(a, b) || Number(a.resolved || a.expired) - Number(b.resolved || b.expired)
     || (a.resolved || a.expired ? b.end - a.end : a.end - b.end)).slice(0, 60);
 }
 
