@@ -9,10 +9,11 @@ import { assets } from "../../lib/forecasting/model";
 import type { Transaction } from "@solana/web3.js";
 import { request } from "./data";
 import type { Player } from "./data";
+import { PredictMarketChoices, usePredictMarkets } from "./predict-market-grid";
+import type { PredictMarket } from "./predict-market-grid";
 import styles from "./forecasting.module.css";
 
-type Market = { id: string; name: string; price: number; winner: "yes" | "no" | null; authority: string; automaticSettlement: boolean; cryptoRule: { asset: string; strike: number } | null; end: number; resolved: boolean; expired: boolean; x: number; y: number };
-type Position = Market & { usdc: number; yes: number; no: number; vaultCollateral: number };
+type Position = PredictMarket & { usdc: number; yes: number; no: number; vaultCollateral: number };
 type Quote = { out: number; fee: number; minimum: number };
 type Prepared = { market: string; data: string; blockhash: string; lastValidBlockHeight: number };
 type Wallet = { publicKey?: { toString(): string } | null; connect(): Promise<unknown>; signTransaction(tx: Transaction): Promise<Transaction> };
@@ -31,9 +32,7 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
 }) {
   const queryClient = useQueryClient();
   const asset = assets.find((entry) => entry.id === assetFilter);
-  const assetQuery = asset ? "?asset=" + asset.id : "";
   const [market, setMarket] = useState("");
-  const [cardLimit, setCardLimit] = useState(6);
   const [op, setOp] = useState("usdcToYes");
   const [amount, setAmount] = useState("1");
   const [liquidity, setLiquidity] = useState("6");
@@ -44,10 +43,10 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
   const [faucet, setFaucet] = useState<(FaucetReceipt & { wallet: string })>();
   const [receipt, setReceipt] = useState<ActivityReceipt>();
 
-  const markets = useQuery({ queryKey: ["pm-markets", asset?.id], queryFn: () => request<Market[]>("pm-amm" + assetQuery), retry: 1, staleTime: 20_000, refetchInterval: portfolio ? false : 30_000 });
+  const markets = usePredictMarkets(asset?.id, !portfolio);
   const catalog = markets.data ?? [];
   const requestedMarket = market || linkedMarket;
-  const linked = useQuery({ queryKey: ["pm-market-detail", requestedMarket], queryFn: () => request<Market>("pm-amm/" + requestedMarket),
+  const linked = useQuery({ queryKey: ["pm-market-detail", requestedMarket], queryFn: () => request<PredictMarket>("pm-amm/" + requestedMarket),
     enabled: !portfolio && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(requestedMarket) && !catalog.some(({ id }) => id === requestedMarket), retry: false });
   const held = portfolio && player ? [...new Set(receipts.filter((item) => item.wallet === player.address).map((item) => item.market))] : [];
   const choices = linked.data && !catalog.some((entry) => entry.id === linked.data?.id) ? [linked.data, ...catalog] : catalog;
@@ -56,8 +55,6 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
     || choices.find((entry) => !entry.resolved && !entry.expired && entry.x + entry.y > 0)?.id || choices[0]?.id;
   const position = useQuery({ queryKey: ["pm-position", id, player?.address], queryFn: () => request<Position>(`pm-amm/${id}/${player?.address}`), enabled: Boolean(id && player), retry: false, refetchInterval: 30_000 });
   const selected = position.data ?? choices.find((entry) => entry.id === id);
-  const visibleCards = choices.slice(0, cardLimit);
-  if (selected && !visibleCards.some((entry) => entry.id === selected.id)) visibleCards.unshift(selected);
   const cash = id && player ? predictCashFlow(receipts, id, player.address) : undefined;
   const settledCash = position.data?.resolved && position.data.winner && position.data[position.data.winner] === 0;
   const hasCash = cash && (cash.spent > 0n || cash.sales > 0n || cash.redemptions > 0n);
@@ -130,6 +127,10 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
     });
   }
 
+  const marketPicker = !portfolio && choices.length > 0 && <PredictMarketChoices heading="Outcome markets"
+    choices={choices} selected={selected} disabled={pending}
+    onSelect={(id) => { setMarket(id); setQuote(undefined); }} />;
+
   return <>
     <article className={styles.banner}><p className={styles.kicker}>PREDICT PM-AMM · SOLANA DEVNET</p><h2>{portfolio ? "Outcome token positions" : "Trade test outcomes"}</h2><p>Uses test mUSDC on Solana devnet. Review an execution quote, then choose Sign devnet trade to open wallet approval. Your first eligible buy in a market locks your competitive prediction when Arcadia verifies it before the cutoff.</p>
       <div className={styles.pairs}>
@@ -158,25 +159,7 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
     {portfolio && held.length > 0 && <label className={styles.field}>Your outcome markets<select value={id} onChange={(event) => setMarket(event.target.value)}>
       {held.map((entry) => <option key={entry} value={entry}>{choices.find((choice) => choice.id === entry)?.name ?? (selected?.id === entry ? selected.name : entry)}</option>)}
     </select></label>}
-    {!portfolio && visibleCards.length > 0 && <section className={styles.pmMarketPicker} aria-labelledby="pm-amm-markets">
-      <h2 id="pm-amm-markets">Outcome markets</h2>
-      <div className={styles.pmMarketGrid}>
-        {visibleCards.map((entry) => {
-          const item = selected?.id === entry.id ? selected : entry;
-          const yes = Math.round(item.price * 100);
-          return <button type="button" key={item.id} className={styles.pmMarketCard} aria-pressed={item.id === id}
-            aria-controls="pm-amm-order" disabled={pending} onClick={() => { setMarket(item.id); setQuote(undefined); }}>
-            <strong>{item.name}</strong>
-            <span className={styles.pmMarketStatus}>
-              {item.resolved ? "Resolved" : item.expired ? "Awaiting resolution" : item.x + item.y > 0 ? "Open" : "Needs liquidity"}
-              {item.automaticSettlement && <span>Automatic settlement</span>}
-            </span>
-            <span className={styles.pmMarketPrices}><span>Yes <b>{yes}%</b></span><span>No <b>{100 - yes}%</b></span></span>
-          </button>;
-        })}
-      </div>
-      {choices.length > cardLimit && <button type="button" onClick={() => setCardLimit((current) => current + 6)}>Show more markets</button>}
-    </section>}
+    {!linkedMarket && marketPicker}
     {selected && <article id="pm-amm-order" className={styles.card}>
       <div className={styles.split}><h2>{selected.name}</h2><a href={`https://solscan.io/account/${selected.id}?cluster=devnet`} target="_blank" rel="noreferrer">Market account ↗</a></div>
       <div className={styles.stats}><div><strong>{Math.round(selected.price * 100)}%</strong><small>Implied Yes price</small></div><div><strong>{Math.round((1 - selected.price) * 100)}%</strong><small>Implied No price</small></div><div><strong>{((selected.x + selected.y) / 1e6).toFixed(2)}</strong><small>Curve reserves</small></div></div>
@@ -205,6 +188,7 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
         {reviewed && <p>Estimated {(reviewed.out / 1e6).toFixed(4)} out · {(reviewed.fee / 1e6).toFixed(4)} mUSDC fee before any creator share retained · {(reviewed.minimum / 1e6).toFixed(4)} minimum after slippage</p>}
       </>}
     </article>}
+    {linkedMarket && marketPicker}
     {!portfolio && player && (admin || selected?.authority === player.address) && <details className={styles.card}><summary>Market operator tools</summary>
       {admin && asset && <form className={styles.formGrid} onSubmit={(event) => {
         event.preventDefault();

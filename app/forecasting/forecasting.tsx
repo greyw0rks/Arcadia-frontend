@@ -17,6 +17,7 @@ import { TeamBattles } from "./team-battles";
 import { MarketGrid, MarketPanel } from "./market-panel";
 import type { RunAction } from "./market-panel";
 import { Achievements, Calls, Community, Competitions, Intelligence, Leaderboard, ProfileEdit, ProfileSummary, Quests, Studio } from "./progression";
+import { PredictMarketDirectory } from "./predict-market-grid";
 import { SignIn } from "./sign-in";
 import styles from "./forecasting.module.css";
 
@@ -108,7 +109,16 @@ export function Forecasting({ screen, freePlay = false, predictAsset, predictMar
     if (screen === "markets/events") return <EventMarkets dashboard={dashboard} />;
     if (screen.startsWith("markets/events/")) return <EventDetail id={screen.split("/")[2]} {...common} action={action} signIn={signIn} />;
     if (screen === "markets/create" && dashboard?.admin) return <EventMarketForm action={action} pending={pending} />;
-    if (screen === "markets") return <><div className={styles.pairs}><Link href="/markets/events">Event markets ↗</Link><Link href="/markets/pm-amm">Onchain markets · Devnet ↗</Link><Link href="/integrations/predict">PREDICT analytics ↗</Link><Link href="/market-rules">Resolution rules</Link></div><MarketGrid markets={markets} saved={dashboard?.bookmarks} /></>;
+    if (screen === "markets") return <>
+      <div className={styles.pairs}>
+        <Link href="/markets/events">Event markets ↗</Link>
+        <Link href="/integrations/predict">PREDICT analytics ↗</Link>
+        <Link href="/market-rules">Resolution rules</Link>
+      </div>
+      <PredictMarketDirectory />
+      <h2>Crypto terminals</h2>
+      <MarketGrid markets={markets} saved={dashboard?.bookmarks} />
+    </>;
     if (screen === "markets/pm-amm" || base === "portfolio") return <PmAmmPanel player={me} signIn={signIn} assetFilter={predictAsset} linkedMarket={predictMarket} portfolio={base === "portfolio"} receipts={dashboard?.onchain} admin={dashboard?.admin} />;
     if (isMarket) return <>
       <nav className={styles.pairs} aria-label="Market participation mode">

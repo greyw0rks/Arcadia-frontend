@@ -276,6 +276,7 @@
 @media (prefers-reduced-motion: reduce) { .duelLead { animation: none; } }
 
 .pmMarketPicker { display: grid; gap: 12px; }
+.pmMarketContext { margin: 0; color: var(--muted); font-size: 13px; }
 .pmMarketPicker > button { justify-self: start; }
 .pmMarketGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .world .pmMarketCard {
