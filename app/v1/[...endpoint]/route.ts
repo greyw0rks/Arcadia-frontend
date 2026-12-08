@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { addressBytes, currentPlayer, getChallenge, sessionCookie, sessionKey, verifySignature } from "../../../lib/forecasting/auth";
 import { advance, duelView, getDashboard, isAdmin, performAction, publicProfile, requestString, tournamentView } from "../../../lib/forecasting/competition";
 import { eventView } from "../../../lib/forecasting/events";
@@ -35,7 +35,7 @@ export async function GET(request: NextRequest, { params }: Context) {
     const key = sessionKey(request);
     if (section === "metrics") return publicJson(await transact((state) => getDashboard(state, null).metrics, false));
     if (section === "pm-amm") {
-      const { getOutcomeMarket, getOutcomeMarkets, getPosition } = await import("../../../lib/forecasting/pm-amm");
+      const { getOutcomeMarket, getOutcomeMarkets, getPosition, settleManagedCryptoMarkets } = await import("../../../lib/forecasting/pm-amm");
       if (id === "analytics" && !view) {
         const [active] = await Promise.all([
           getOutcomeMarkets().then((markets) => markets.filter((market) => !market.resolved && !market.expired).length).catch(() => null),
@@ -43,7 +43,20 @@ export async function GET(request: NextRequest, { params }: Context) {
         ]);
         return publicJson(await transact((state) => predictMetrics(state, active, Date.now()), false));
       }
-      if (id && view && addressBytes(view)) return json(await getPosition(id, view));
+      if (id && view && addressBytes(view)) {
+        const position = await getPosition(id, view);
+        if (position.automaticSettlement && position.expired && !position.resolved) {
+          after(async () => {
+            try {
+              const result = await settleManagedCryptoMarkets(id);
+              if (result.settled) await advance();
+            } catch {
+              // A scheduled pass also retries markets whose candle or RPC is temporarily unavailable.
+            }
+          });
+        }
+        return json(position);
+      }
       if (!id) return json(await getOutcomeMarkets(request.nextUrl.searchParams.get("asset") ?? undefined));
       if (!view && addressBytes(id)) return publicJson(await getOutcomeMarket(id));
       throw new ForecastError("PREDICT resource not found.", 404);

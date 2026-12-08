@@ -11,7 +11,7 @@ import { request } from "./data";
 import type { Player } from "./data";
 import styles from "./forecasting.module.css";
 
-type Market = { id: string; name: string; price: number; winner: "yes" | "no" | null; authority: string; cryptoRule: { asset: string; strike: number } | null; end: number; resolved: boolean; expired: boolean; x: number; y: number };
+type Market = { id: string; name: string; price: number; winner: "yes" | "no" | null; authority: string; automaticSettlement: boolean; cryptoRule: { asset: string; strike: number } | null; end: number; resolved: boolean; expired: boolean; x: number; y: number };
 type Position = Market & { usdc: number; yes: number; no: number; vaultCollateral: number };
 type Quote = { out: number; fee: number; minimum: number };
 type Prepared = { market: string; data: string; blockhash: string; lastValidBlockHeight: number };
@@ -50,7 +50,8 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
   const held = portfolio && player ? [...new Set(receipts.filter((item) => item.wallet === player.address).map((item) => item.market))] : [];
   const choices = linked.data && !catalog.some((entry) => entry.id === linked.data?.id) ? [linked.data, ...catalog] : catalog;
   const id = portfolio ? held.find((entry) => entry === market) ?? held[0]
-    : choices.find((entry) => entry.id === market)?.id || linked.data?.id || choices.find((entry) => !entry.resolved && !entry.expired && entry.x + entry.y > 0)?.id || choices[0]?.id;
+    : choices.find((entry) => entry.id === market)?.id || linked.data?.id || choices.find((entry) => entry.automaticSettlement && !entry.resolved && !entry.expired && entry.x + entry.y > 0)?.id
+    || choices.find((entry) => !entry.resolved && !entry.expired && entry.x + entry.y > 0)?.id || choices[0]?.id;
   const position = useQuery({ queryKey: ["pm-position", id, player?.address], queryFn: () => request<Position>(`pm-amm/${id}/${player?.address}`), enabled: Boolean(id && player), retry: false, refetchInterval: 30_000 });
   const selected = position.data ?? choices.find((entry) => entry.id === id);
   const cash = id && player ? predictCashFlow(receipts, id, player.address) : undefined;
@@ -84,6 +85,15 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
     await Promise.all([position.refetch(), markets.refetch(), queryClient.invalidateQueries({ queryKey: ["forecast-dashboard"] })]);
   }
 
+  async function publishCrypto(input: Record<string, unknown>) {
+    await run(async () => {
+      const published = await request<{ market: string }>("pm-amm/create-crypto", input);
+      setMarket(published.market);
+      setNotice("Published on Solana devnet with automatic Kraken settlement.");
+      await markets.refetch();
+    });
+  }
+
   async function submit(operation: string, input: Record<string, unknown>) {
     if (!player) { signIn(); return; }
     await run(async () => {
@@ -109,7 +119,7 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
       if (indexed) await verify(item);
       else {
         setNotice("Confirmed on Solana devnet.");
-        if (operation === "create" || operation === "create-crypto") setMarket(prepared.market);
+        if (operation === "create") setMarket(prepared.market);
         await Promise.all([markets.refetch(), ...(id ? [position.refetch()] : [])]);
       }
     });
@@ -144,7 +154,7 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
       {held.map((entry) => <option key={entry} value={entry}>{choices.find((choice) => choice.id === entry)?.name ?? (selected?.id === entry ? selected.name : entry)}</option>)}
     </select></label>}
     {!portfolio && choices.length > 0 && <label className={styles.field}>Outcome market<select value={id} onChange={(event) => { setMarket(event.target.value); setQuote(undefined); }}>
-      {choices.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.resolved ? "Resolved" : item.expired ? "Awaiting resolution" : "Open"}</option>)}
+      {choices.map((item) => <option key={item.id} value={item.id}>{item.name}{item.automaticSettlement ? " · Automatic settlement" : ""} · {item.resolved ? "Resolved" : item.expired ? "Awaiting resolution" : "Open"}</option>)}
     </select></label>}
     {selected && <article className={styles.card}>
       <div className={styles.split}><h2>{selected.name}</h2><a href={`https://solscan.io/account/${selected.id}?cluster=devnet`} target="_blank" rel="noreferrer">Market account ↗</a></div>
@@ -160,8 +170,8 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
         </div>
         <p>Totals use verified wallet debits and credits, including swap fees. They exclude unindexed trades, transfers and devnet SOL network fees.</p>
       </section>}
-      {!selected.resolved && <p>{selected.expired ? "Awaiting resolution" : "Trading closes " + new Date(selected.end).toISOString().slice(0, 16).replace("T", " ") + " UTC"}</p>}
-      {selected.cryptoRule && <p>Yes pays 1 mUSDC per token if the Kraken one-minute candle closing at the market deadline closes strictly above the strike. Otherwise No pays. The market creator signs the result.</p>}
+      {!selected.resolved && <p>{selected.expired ? (selected.automaticSettlement ? "Awaiting automatic settlement" : "Awaiting resolution") : "Trading closes " + new Date(selected.end).toISOString().slice(0, 16).replace("T", " ") + " UTC"}</p>}
+      {selected.cryptoRule && <p>Yes pays 1 mUSDC per token if the Kraken one-minute candle closing at the market deadline closes strictly above the strike. Otherwise No pays. {selected.automaticSettlement ? "Arcadia settles automatically after Kraken confirms that candle." : "The market authority signs the result."}</p>}
       {selected.resolved && <p>Winning outcome {selected.winner === "yes" ? "Yes" : selected.winner === "no" ? "No" : "unavailable"}</p>}
       {selected.winner && position.data && position.data[selected.winner] > 0 && <button type="button" disabled={pending} onClick={() => void submit("claim", { market: id })}>Sign redemption for test mUSDC</button>}
       {!portfolio && !selected.resolved && !selected.expired && selected.x + selected.y <= 0 && <p>This market needs test mUSDC liquidity before you can trade.</p>}
@@ -178,10 +188,10 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
       {admin && asset && <form className={styles.formGrid} onSubmit={(event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
-        void submit("create-crypto", { asset: asset.id, ...Object.fromEntries(form) });
+        void publishCrypto({ asset: asset.id, ...Object.fromEntries(form) });
       }}><label>{asset.pair} strike (USD)<input name="strike" type="number" min="0.00000001" step="0.00000001" required /></label>
         <label>Duration (minutes)<input name="minutes" type="number" min="5" max="43200" defaultValue="60" required /></label>
-        <button type="submit" disabled={pending}>Sign crypto market creation</button>
+        <button type="submit" disabled={pending}>Publish crypto market</button>
       </form>}
       {admin && !asset && <form className={styles.formGrid} onSubmit={(event) => {
         event.preventDefault();
@@ -195,7 +205,7 @@ export function PmAmmPanel({ player, signIn, portfolio, assetFilter, linkedMarke
           void submit("liquidity", { market: id, amount: Number(liquidity) });
         }}><label>Liquidity (mUSDC)<input type="number" min=".01" max="1000" step=".01" value={liquidity} onChange={(event) => setLiquidity(event.target.value)} required /></label>
           <button type="submit" disabled={pending}>Sign liquidity deposit</button></form>}
-        {selected.expired && selected.authority === player.address && (selected.cryptoRule
+        {selected.expired && !selected.automaticSettlement && selected.authority === player.address && (selected.cryptoRule
           ? <button type="button" disabled={pending} onClick={() => void submit("settle", { market: id })}>Verify Kraken close and sign settlement</button>
           : admin && <><button type="button" disabled={pending} onClick={() => void submit("settle", { market: id, side: "yes" })}>Resolve Yes</button><button type="button" disabled={pending} onClick={() => void submit("settle", { market: id, side: "no" })}>Resolve No</button></>)}
       </div>}

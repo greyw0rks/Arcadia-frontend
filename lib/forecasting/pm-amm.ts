@@ -1,7 +1,7 @@
 import "server-only";
 
 import { utils } from "@anchor-lang/core";
-import { ComputeBudgetProgram, Connection, PublicKey, Transaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, Connection, Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import { CU, decodeName, deriveMarketVault, PmAmmClient, randomU48 } from "@pm-amm/sdk";
 import type { ParsedTransactionWithMeta } from "@solana/web3.js";
 import { assets, minute } from "./model";
@@ -34,6 +34,22 @@ const swapDiscriminator = Buffer.from([248, 198, 158, 145, 225, 117, 135, 200]);
 const claimDiscriminator = Buffer.from([161, 215, 24, 59, 14, 236, 242, 221]);
 const directions = ["usdcToYes", "usdcToNo", "yesToUsdc", "noToUsdc"] as const;
 
+let managedSigner: Keypair | undefined;
+
+function settlementSigner() {
+  const secret = process.env.ARCADIA_PREDICT_SETTLEMENT_KEY;
+  if (!secret) return undefined;
+  if (managedSigner) return managedSigner;
+  try {
+    const bytes: unknown = JSON.parse(secret);
+    if (!Array.isArray(bytes) || bytes.length !== 64 || !bytes.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)) throw new Error();
+    managedSigner = Keypair.fromSecretKey(Uint8Array.from(bytes));
+    return managedSigner;
+  } catch {
+    throw new ForecastError("The devnet settlement signer is misconfigured.", 503);
+  }
+}
+
 function publicKey(address: string) {
   try { return new PublicKey(address); } catch { throw new ForecastError("Invalid Solana account address."); }
 }
@@ -51,7 +67,9 @@ function view(market: PublicKey, account: MarketAccount) {
   const current = marketState(account);
   const name = decodeName(account.name) || "Outcome market";
   const end = account.endTs.toNumber() * 1000;
-  return { id: market.toBase58(), name, end, authority: account.authority.toBase58(), cryptoRule: cryptoRule(name, end), ...current };
+  const rule = cryptoRule(name, end);
+  return { id: market.toBase58(), name, end, authority: account.authority.toBase58(), cryptoRule: rule,
+    automaticSettlement: Boolean(rule && settlementSigner()?.publicKey.equals(account.authority)), ...current };
 }
 
 async function accountFor(address: string) {
@@ -97,6 +115,70 @@ export async function getPosition(marketId: string, owner: string) {
     return Number(data.parsed.info.tokenAmount.uiAmountString) || 0;
   });
   return { ...view(market, account), usdc: quantities[0], yes: quantities[1], no: quantities[2], vaultCollateral: quantities[3] };
+}
+
+async function krakenOutcome(rule: NonNullable<ReturnType<typeof cryptoRule>>, end: number) {
+  const feed = await readFeed(rule.asset).catch(() => null);
+  const candle = feed?.candles.find(({ time }) => time === end - minute);
+  if (!candle) return null;
+  return candle.close > rule.strike ? "yes" as const : "no" as const;
+}
+
+async function submitManaged(transaction: Transaction, signer: Keypair) {
+  const block = await connection.getLatestBlockhash("confirmed");
+  transaction.feePayer = signer.publicKey;
+  transaction.recentBlockhash = block.blockhash;
+  transaction.sign(signer);
+  const signature = await connection.sendRawTransaction(transaction.serialize(), { maxRetries: 2, preflightCommitment: "confirmed" });
+  const { value } = await connection.confirmTransaction({ ...block, signature }, "confirmed");
+  if (value.err) throw new ForecastError("The devnet transaction did not succeed.", 503);
+  return signature;
+}
+
+const settlementRuns = new Map<string, Promise<"settled" | "pending" | "skipped">>();
+
+async function resolveManaged(market: PublicKey, account: MarketAccount, signer: Keypair) {
+  const end = account.endTs.toNumber() * 1000;
+  const rule = cryptoRule(decodeName(account.name), end);
+  if (account.resolved || end > Date.now() || !rule || !account.authority.equals(signer.publicKey)
+    || !account.collateralMint.equals(mint)) return "skipped" as const;
+  const side = await krakenOutcome(rule, end);
+  if (!side) return "pending" as const;
+  try {
+    const transaction = new Transaction().add(await client.ix.resolveMarket({ signer: signer.publicKey, market, side }));
+    await submitManaged(transaction, signer);
+  } catch (error) {
+    if ((await client.fetchMarket(market))?.resolved) return "skipped" as const;
+    throw error;
+  }
+  return "settled" as const;
+}
+
+function runManagedSettlement(market: PublicKey, account: MarketAccount, signer: Keypair) {
+  const id = market.toBase58();
+  const running = settlementRuns.get(id);
+  if (running) return running;
+  const run = resolveManaged(market, account, signer).finally(() => settlementRuns.delete(id));
+  settlementRuns.set(id, run);
+  return run;
+}
+
+export async function settleManagedCryptoMarkets(marketId?: string) {
+  const signer = settlementSigner();
+  if (!signer) return { enabled: false, settled: 0, pending: 0, failed: 0 };
+  await ensureDevnet();
+  const markets = marketId ? [await accountFor(marketId)]
+    : (await client.fetchAllMarkets()).map(({ publicKey: market, account }) => ({ market, account }));
+  const now = Date.now();
+  const due = markets.filter(({ account }) => {
+    const end = account.endTs.toNumber() * 1000;
+    return !account.resolved && end <= now && account.authority.equals(signer.publicKey)
+      && account.collateralMint.equals(mint) && cryptoRule(decodeName(account.name), end);
+  }).sort((a, b) => b.account.endTs.toNumber() - a.account.endTs.toNumber());
+  const results = await Promise.allSettled(due.slice(0, 12).map(({ market, account }) => runManagedSettlement(market, account, signer)));
+  return { enabled: true, settled: results.filter((item) => item.status === "fulfilled" && item.value === "settled").length,
+    pending: Math.max(0, due.length - results.length) + results.filter((item) => item.status === "fulfilled" && item.value === "pending").length,
+    failed: results.filter((item) => item.status === "rejected").length };
 }
 
 function selectDirection(value: unknown): SwapDirection {
@@ -278,9 +360,12 @@ export async function pmAmmAction(action: string, input: Record<string, unknown>
     if (!name || Buffer.byteLength(name, "utf8") > 64) throw new ForecastError("Use a question of 64 bytes or fewer.");
     const id = randomU48();
     marketId = client.marketPda(id).toBase58();
+    const managed = action === "create-crypto" ? settlementSigner() : undefined;
+    if (action === "create-crypto" && !managed) throw new ForecastError("Automatic crypto settlement is not configured.", 503);
     transaction.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }), await client.ix.initializeMarket({
-      authority: signer, marketId: id, name, endTs: Math.floor(end / 1000), initialPriceBps: 5000, collateralMint: mint,
+      authority: managed?.publicKey ?? signer, marketId: id, name, endTs: Math.floor(end / 1000), initialPriceBps: 5000, collateralMint: mint,
     }));
+    if (managed) return { market: marketId, signature: await submitManaged(transaction, managed) };
   } else {
     const { market, account } = await accountFor(address);
     if (action === "claim") {
@@ -301,10 +386,8 @@ export async function pmAmmAction(action: string, input: Record<string, unknown>
       if (account.resolved || end > Date.now()) throw new ForecastError("This market cannot settle yet.");
       let side = input.side;
       if (rule) {
-        const feed = await readFeed(rule.asset).catch(() => null);
-        const candle = feed?.candles.find(({ time }) => time === end - minute);
-        if (!candle) throw new ForecastError("The committed Kraken settlement candle is unavailable.", 409);
-        side = candle.close > rule.strike ? "yes" : "no";
+        side = await krakenOutcome(rule, end);
+        if (!side) throw new ForecastError("The committed Kraken settlement candle is unavailable.", 409);
       }
       if (side !== "yes" && side !== "no") throw new ForecastError("Choose the winning outcome.");
       transaction.add(await client.ix.resolveMarket({ signer, market, side }));
