@@ -4,6 +4,8 @@ import { utils } from "@anchor-lang/core";
 import { ComputeBudgetProgram, Connection, PublicKey, Transaction } from "@solana/web3.js";
 import { CU, decodeName, deriveMarketVault, PmAmmClient, randomU48 } from "@pm-amm/sdk";
 import type { ParsedTransactionWithMeta } from "@solana/web3.js";
+import { assets, minute } from "./model";
+import { readFeed } from "./feed";
 import type { Call, PredictEvidence, PredictReceipt, PredictTrade } from "./model";
 import type { MarketAccount, SwapDirection } from "@pm-amm/sdk";
 import { ASSOCIATED_TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
@@ -36,9 +38,20 @@ function publicKey(address: string) {
   try { return new PublicKey(address); } catch { throw new ForecastError("Invalid Solana account address."); }
 }
 
+const cryptoQuestion = /^([A-Z]{3,4})\/USD > (\d{1,8}(?:\.\d{1,8})?) at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) Kraken$/;
+
+function cryptoRule(name: string, end: number) {
+  const match = cryptoQuestion.exec(name);
+  const asset = assets.find(({ id }) => id.toUpperCase() === match?.[1]);
+  if (!match || !asset || Number(match[2]) <= 0 || Date.parse(match[3]) !== end) return null;
+  return { asset: asset.id, strike: Number(match[2]) };
+}
+
 function view(market: PublicKey, account: MarketAccount) {
   const current = marketState(account);
-  return { id: market.toBase58(), name: decodeName(account.name) || "Outcome market", end: account.endTs.toNumber() * 1000, ...current };
+  const name = decodeName(account.name) || "Outcome market";
+  const end = account.endTs.toNumber() * 1000;
+  return { id: market.toBase58(), name, end, authority: account.authority.toBase58(), cryptoRule: cryptoRule(name, end), ...current };
 }
 
 async function accountFor(address: string) {
@@ -49,13 +62,23 @@ async function accountFor(address: string) {
   return { market, account };
 }
 
-export async function getOutcomeMarkets() {
+export async function getOutcomeMarkets(assetId?: string) {
+  const asset = assets.find(({ id }) => id === assetId);
+  if (assetId && !asset) throw new ForecastError("Unsupported crypto asset.", 404);
   await ensureDevnet();
   const configured = process.env.ARCADIA_PM_AMM_MARKETS?.split(",").map((entry) => entry.trim()).filter(Boolean);
   const discovered = configured?.length
     ? await Promise.all(configured.map((address) => accountFor(address)))
     : (await client.fetchAllMarkets()).filter(({ account }) => account.collateralMint.equals(mint)).map(({ publicKey: market, account }) => ({ market, account }));
-  return discovered.sort((a, b) => b.account.endTs.toNumber() - a.account.endTs.toNumber()).slice(0, 60).map(({ market, account }) => view(market, account));
+  const states = discovered.map(({ market, account }) => view(market, account));
+  if (!asset) return states.sort((a, b) => b.end - a.end).slice(0, 60);
+  return states.filter(({ name }) => {
+    // PYTH also names an oracle. Require an explicit token or trading pair.
+    if (asset.id === "pyth") return /\b(?:PYTH\s*\/\s*USD|Pyth Network)\b/i.test(name);
+    const words = " " + name.toLowerCase().split(/[^a-z0-9]+/).join(" ") + " ";
+    return words.includes(" " + asset.id + " ") || words.includes(" " + asset.name.toLowerCase() + " ");
+  }).sort((a, b) => Number(a.resolved || a.expired) - Number(b.resolved || b.expired)
+    || (a.resolved || a.expired ? b.end - a.end : a.end - b.end)).slice(0, 60);
 }
 
 export async function getOutcomeMarket(address: string) {
@@ -239,17 +262,24 @@ export async function pmAmmAction(action: string, input: Record<string, unknown>
       transaction.add(createAssociatedTokenAccountIdempotentInstruction(signer, getAssociatedTokenAddressSync(outcomeMint, signer), signer, outcomeMint));
     }
   }
-  if (action === "create") {
+  if (action === "create" || action === "create-crypto") {
     if (!permitted) throw new ForecastError("Market creation requires an authorized wallet.", 403);
-    const name = String(input.name ?? "").trim();
     const minutes = Number(input.minutes);
-    if (!name || Buffer.byteLength(name, "utf8") > 64 || !Number.isInteger(minutes) || minutes < 5 || minutes > 43200) throw new ForecastError("Use a question of 64 bytes or fewer and a lifetime of 5–43200 minutes.");
-    // Leave enough time to sign and submit a minimum-duration market.
-    const minimumSigningBuffer = minutes === 5 ? 60 : 0;
+    if (!Number.isInteger(minutes) || minutes < 5 || minutes > 43200) throw new ForecastError("Use a lifetime of 5–43200 minutes.");
+    let end = Date.now() + minutes * minute + (minutes === 5 ? minute : 0);
+    let name = String(input.name ?? "").trim();
+    if (action === "create-crypto") {
+      const asset = assets.find(({ id }) => id === input.asset);
+      const strike = String(input.strike ?? "").trim();
+      if (!asset || !/^\d{1,8}(?:\.\d{1,8})?$/.test(strike) || Number(strike) <= 0) throw new ForecastError("Select a crypto asset and enter a positive USD strike with up to eight decimal places.");
+      end = Math.ceil(end / minute) * minute;
+      name = asset.pair + " > " + strike + " at " + new Date(end).toISOString().slice(0, 16) + "Z Kraken";
+    }
+    if (!name || Buffer.byteLength(name, "utf8") > 64) throw new ForecastError("Use a question of 64 bytes or fewer.");
     const id = randomU48();
     marketId = client.marketPda(id).toBase58();
     transaction.add(ComputeBudgetProgram.setComputeUnitLimit({ units: CU.HEAVY }), await client.ix.initializeMarket({
-      authority: signer, marketId: id, name, endTs: Math.floor(Date.now() / 1000) + minutes * 60 + minimumSigningBuffer, initialPriceBps: 5000, collateralMint: mint,
+      authority: signer, marketId: id, name, endTs: Math.floor(end / 1000), initialPriceBps: 5000, collateralMint: mint,
     }));
   } else {
     const { market, account } = await accountFor(address);
@@ -265,9 +295,19 @@ export async function pmAmmAction(action: string, input: Record<string, unknown>
       prepareOutcomeAccounts(account);
       transaction.add(await client.ix.claimWinnings({ signer, market, amount, collateralMint: mint }));
     } else if (action === "settle") {
-      if (!permitted || !account.authority.equals(signer)) throw new ForecastError("Only the authorized market resolver can settle.", 403);
-      if (account.resolved || account.endTs.toNumber() * 1000 > Date.now() || (input.side !== "yes" && input.side !== "no")) throw new ForecastError("This market cannot settle yet.");
-      transaction.add(await client.ix.resolveMarket({ signer, market, side: input.side }));
+      const end = account.endTs.toNumber() * 1000;
+      const rule = cryptoRule(decodeName(account.name), end);
+      if (!account.authority.equals(signer) || (!rule && !permitted)) throw new ForecastError("Only the authorized market resolver can settle.", 403);
+      if (account.resolved || end > Date.now()) throw new ForecastError("This market cannot settle yet.");
+      let side = input.side;
+      if (rule) {
+        const feed = await readFeed(rule.asset).catch(() => null);
+        const candle = feed?.candles.find(({ time }) => time === end - minute);
+        if (!candle) throw new ForecastError("The committed Kraken settlement candle is unavailable.", 409);
+        side = candle.close > rule.strike ? "yes" : "no";
+      }
+      if (side !== "yes" && side !== "no") throw new ForecastError("Choose the winning outcome.");
+      transaction.add(await client.ix.resolveMarket({ signer, market, side }));
     } else if (action === "liquidity") {
       const amount = Math.round(Number(input.amount) * 1_000_000);
       if (!Number.isSafeInteger(amount) || amount < 10_000 || amount > 1_000_000_000) throw new ForecastError("Enter between 0.01 and 1000 mUSDC.");
@@ -279,6 +319,9 @@ export async function pmAmmAction(action: string, input: Record<string, unknown>
       const amount = Math.round(Number(input.amount) * 1_000_000);
       const bps = Number(input.slippage);
       if (!Number.isSafeInteger(amount) || amount < 10_000 || amount > 1_000_000_000 || !Number.isInteger(bps) || bps < 1 || bps > 500) throw new ForecastError("Enter 0.01–1000 units and 1–500 bps slippage.");
+      const current = marketState(account);
+      if (current.resolved || current.expired) throw new ForecastError("Trading is closed in this market.", 409);
+      if (current.lEff <= 0) throw new ForecastError("Liquidity has not been added to this market.", 409);
       const price = quoteSwap(account, direction, amount);
       const minimum = minOutput(price, bps);
       if (!Number.isSafeInteger(minimum) || minimum <= 0) throw new ForecastError("This market cannot quote the requested order.");

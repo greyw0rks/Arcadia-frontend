@@ -35,13 +35,13 @@ export function ProfileSummary({ player }: { player: Player }) {
 
 export function Calls({ dashboard }: { dashboard?: Dashboard }) {
   if (!dashboard?.calls.length) return <p className={styles.empty}>Your verified predictions will appear here.</p>;
-  return <div className={styles.tableWrap}><table><thead><tr><th>Market</th><th>Call</th><th>Confidence</th><th>Outcome</th><th>Evidence</th></tr></thead>
+  return <div className={styles.tableWrap}><table><thead><tr><th>Market</th><th>Mode</th><th>Call</th><th>Confidence</th><th>Outcome</th><th>Evidence</th></tr></thead>
     <tbody>{dashboard.calls.map((call) => {
       const market = dashboard.eventMarkets.find((item) => item.id === call.eventId);
       const label = (side: string) => market?.outcomes.find((outcome) => outcome.id === side)?.label ?? side;
       const evidence = call.evidence;
       return <tr key={call.id}>
-        <td><Link href={market ? `/markets/events/${market.id}` : call.asset === "predict" ? `/markets/pm-amm?market=${call.market}` : `/markets/${call.asset}`}>{market?.title ?? (call.asset === "predict" ? "PREDICT outcome" : `${call.asset.toUpperCase()} / USD`)}</Link></td><td>{label(call.side)}{call.priceRule && call.priceRule.format !== "direction" && <small> · {priceFormats[call.priceRule.format]}</small>}</td><td>{call.asset === "predict" ? "—" : `${call.confidence}%`}</td>
+        <td><Link href={market ? `/markets/events/${market.id}` : call.asset === "predict" ? `/markets/pm-amm?market=${call.market}` : `/markets/${call.asset}?mode=free-play`}>{market?.title ?? (call.asset === "predict" ? "PREDICT outcome" : `${call.asset.toUpperCase()} / USD`)}</Link></td><td>{call.asset === "predict" ? "PREDICT · Devnet" : "Free play"}</td><td>{label(call.side)}{call.priceRule && call.priceRule.format !== "direction" && <small> · {priceFormats[call.priceRule.format]}</small>}</td><td>{call.asset === "predict" ? "—" : `${call.confidence}%`}</td>
         <td>{!call.result ? `Pending · ${clock(call.settlesAt)}` : call.result === "Void" ? "Void" : `${label(call.result)} · ${call.result === call.side ? "Correct" : "Incorrect"}`}</td>
         <td>{!evidence ? "—" : evidence.provider === "Kraken" && evidence.benchmark ? `${evidence.pair} ${evidence.open} → ${evidence.close} · ${evidence.benchmark.pair} ${evidence.benchmark.open} → ${evidence.benchmark.close}` : evidence.provider === "Kraken" ? `Kraken ${evidence.open} → ${evidence.close}${call.priceRule?.format === "volume" ? ` · ${evidence.volume} volume` : call.priceRule && ["target", "volatility", "breakout", "breakdown"].includes(call.priceRule.format) ? ` · High ${evidence.high} / Low ${evidence.low}` : ""}` : <a href={evidence.url} target="_blank" rel="noreferrer">Published evidence ↗</a>}</td>
       </tr>;

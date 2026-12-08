@@ -44,7 +44,7 @@ export async function GET(request: NextRequest, { params }: Context) {
         return publicJson(await transact((state) => predictMetrics(state, active, Date.now()), false));
       }
       if (id && view && addressBytes(view)) return json(await getPosition(id, view));
-      if (!id) return json(await getOutcomeMarkets());
+      if (!id) return json(await getOutcomeMarkets(request.nextUrl.searchParams.get("asset") ?? undefined));
       if (!view && addressBytes(id)) return publicJson(await getOutcomeMarket(id));
       throw new ForecastError("PREDICT resource not found.", 404);
     }

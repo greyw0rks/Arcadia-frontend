@@ -45,7 +45,12 @@ const titles: Record<string, string> = {
 type AdminState = { pausedAssets: string[]; audit: { id: string; wallet: string; action: string; details: string; time: number }[] };
 type ServiceStatus = { database: boolean; feeds: { asset: string; available: boolean; asOf: number | null }[] };
 
-export function Forecasting({ screen }: { screen: string }) {
+export function Forecasting({ screen, freePlay = false, predictAsset, predictMarket }: {
+  screen: string;
+  freePlay?: boolean;
+  predictAsset?: string;
+  predictMarket?: string;
+}) {
   const base = screen.split("/")[0];
   const second = screen.split("/")[1];
   const duelId = screen.startsWith("arena/duels/") && screen.split("/")[2] !== "create" ? screen.split("/")[2] : undefined;
@@ -76,7 +81,7 @@ export function Forecasting({ screen }: { screen: string }) {
   const adminQuery = useQuery({ queryKey: ["forecast-admin"], queryFn: () => request<AdminState>("admin"), enabled: base === "admin" && Boolean(dashboard?.admin), retry: false });
   const activeTeam = dashboard?.teamBattles.find((battle) => battle.status === "Live" && battle.squads.some((squad) => squad.players.includes(me?.address ?? "")));
   const notifications = dashboard?.alerts.filter((alert) => !alert.read).length ?? 0;
-  const title = titles[screen] ?? (screen.startsWith("markets/events/") ? "Event market" : screen.startsWith("arena/teams/") ? "Team battle" : market ? market.name : profileId ? "Player profile" : duelId ? screen.endsWith("/results") ? "Duel results" : "Live duel" : titles[base] ?? "Arcadia");
+  const title = (isMarket ? assets.find(({ id }) => id === second)?.name : titles[screen]) ?? (screen.startsWith("markets/events/") ? "Event market" : screen.startsWith("arena/teams/") ? "Team battle" : market ? market.name : profileId ? "Player profile" : duelId ? screen.endsWith("/results") ? "Duel results" : "Live duel" : titles[base] ?? "Arcadia");
 
   async function refresh() {
     await queryClient.invalidateQueries({ predicate: (query) => String(query.queryKey[0]).startsWith("forecast-") });
@@ -104,8 +109,17 @@ export function Forecasting({ screen }: { screen: string }) {
     if (screen.startsWith("markets/events/")) return <EventDetail id={screen.split("/")[2]} {...common} action={action} signIn={signIn} />;
     if (screen === "markets/create" && dashboard?.admin) return <EventMarketForm action={action} pending={pending} />;
     if (screen === "markets") return <><div className={styles.pairs}><Link href="/markets/events">Event markets ↗</Link><Link href="/markets/pm-amm">Onchain markets · Devnet ↗</Link><Link href="/integrations/predict">PREDICT analytics ↗</Link><Link href="/market-rules">Resolution rules</Link></div><MarketGrid markets={markets} saved={dashboard?.bookmarks} /></>;
-    if (screen === "markets/pm-amm" || base === "portfolio") return <PmAmmPanel player={me} signIn={signIn} portfolio={base === "portfolio"} />;
-    if (isMarket) return <><div className={styles.pairs}><Link href="/markets/pm-amm">Trade PREDICT outcome tokens on devnet ↗</Link></div><MarketPanel market={market} duration={duration} setDuration={setDuration} format={format} setFormat={setFormat} {...common} action={action} signIn={signIn} />{terminalQuery.isError && <p className={styles.error}>{terminalQuery.error.message}</p>}<h2>Your calls</h2><Calls dashboard={dashboard} /></>;
+    if (screen === "markets/pm-amm" || base === "portfolio") return <PmAmmPanel player={me} signIn={signIn} assetFilter={predictAsset} linkedMarket={predictMarket} portfolio={base === "portfolio"} receipts={dashboard?.onchain} admin={dashboard?.admin} />;
+    if (isMarket) return <>
+      <nav className={styles.pairs} aria-label="Market participation mode">
+        <Link className={freePlay ? styles.subtleButton : styles.primary} aria-current={freePlay ? undefined : "page"} href={`/markets/${second}`}>Devnet trading</Link>
+        <Link className={freePlay ? styles.primary : styles.subtleButton} aria-current={freePlay ? "page" : undefined} href={`/markets/${second}?mode=free-play`}>Free play</Link>
+      </nav>
+      <MarketPanel key={second} readOnly={!freePlay} market={market} duration={duration} setDuration={setDuration} format={format} setFormat={setFormat} {...common} action={action} signIn={signIn} />
+      {terminalQuery.isError && <p className={styles.error}>{terminalQuery.error.message}</p>}
+      {!freePlay && <PmAmmPanel key={second} assetFilter={second} player={me} signIn={signIn} portfolio={false} receipts={dashboard?.onchain} admin={dashboard?.admin} />}
+      <h2>Your calls</h2><Calls dashboard={dashboard} />
+    </>;
     if (screen === "arena/teams" || screen.startsWith("arena/teams/")) return <TeamBattles mode={screen.split("/")[2]} {...common} action={action} signIn={signIn} />;
     if (screen === "arena" || screen === "arena/duels") return <ArenaPanel dashboard={dashboard} all={screen !== "arena"} />;
     if (screen === "arena/duels/create") return <DuelSetup me={me} signIn={signIn} action={action} pending={pending} />;

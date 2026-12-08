@@ -45,7 +45,7 @@ export function MarketGrid({ markets, saved = [] }: { markets: Market[]; saved?:
   </>;
 }
 
-export function MarketPanel({ market, duration, setDuration, format, setFormat, dashboard, signIn, action, pending }: { market?: Market; duration: MarketDuration; setDuration: (value: MarketDuration) => void; format: PriceFormat; setFormat: (value: PriceFormat) => void; dashboard?: Dashboard; signIn: () => void; action: RunAction; pending: boolean }) {
+export function MarketPanel({ readOnly, market, duration, setDuration, format, setFormat, dashboard, signIn, action, pending }: { readOnly: boolean; market?: Market; duration: MarketDuration; setDuration: (value: MarketDuration) => void; format: PriceFormat; setFormat: (value: PriceFormat) => void; dashboard?: Dashboard; signIn: () => void; action: RunAction; pending: boolean }) {
   const [confidence, setConfidence] = useState(65);
   const activeCall = dashboard?.calls.find((call) => market && call.asset === market.asset && call.startsAt === market.startsAt && (call.duration ?? 1) === market.duration);
   const text = market?.rule ? describePriceRule(market.rule, market.name, market.pair.split("/")[0]) : null;
@@ -54,28 +54,31 @@ export function MarketPanel({ market, duration, setDuration, format, setFormat, 
   function submit(side: PriceSide) {
     if (!market) return;
     if (!dashboard?.me) { signIn(); return; }
-    void action(() => request("predictions", { market: market.id, side, confidence, publishedRule: JSON.stringify(market.rule) }), `Call ${side} recorded.`);
+    void action(() => request("predictions", { market: market.id, side, confidence, publishedRule: JSON.stringify(market.rule) }), `Free-play call ${side} recorded.`);
   }
 
   return <>
-    <div className={styles.durationTabs} role="group" aria-label="Prediction duration">{marketDurations.map((value) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => setDuration(value)}>{durationLabels[value]}</button>)}</div>
-    <label className={styles.field}>Prediction format<select value={format} onChange={(event) => setFormat(event.target.value as PriceFormat)}>{Object.entries(priceFormats).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-    {!market ? <p className={styles.empty}>Loading price market…</p> : <div className={styles.terminalGrid}>
+    {!readOnly && <>
+      <div className={styles.durationTabs} role="group" aria-label="Prediction duration">{marketDurations.map((value) => <button type="button" key={value} aria-pressed={duration === value} onClick={() => setDuration(value)}>{durationLabels[value]}</button>)}</div>
+      <label className={styles.field}>Prediction format<select value={format} onChange={(event) => setFormat(event.target.value as PriceFormat)}>{Object.entries(priceFormats).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+    </>}
+    {!market ? <p className={styles.empty}>Loading price market…</p> : <div className={readOnly ? undefined : styles.terminalGrid}>
     <article className={styles.card}>
       <div className={styles.split}><div><p className={styles.kicker}>{market.pair}</p><h2>{market.price === null ? "Price unavailable" : price.format(market.price)}</h2></div><span className={styles.tag}>{market.available ? "Kraken · Open" : market.rule ? "Feed paused" : "Reference unavailable"}</span></div>
-      <TerminalChart market={market} calls={dashboard?.calls.filter((call) => call.asset === market.asset && (call.duration ?? 1) === market.duration && (call.priceRule?.format ?? "direction") === format) ?? []} />
+      <TerminalChart market={market} calls={readOnly ? [] : dashboard?.calls.filter((call) => call.asset === market.asset && (call.duration ?? 1) === market.duration && (call.priceRule?.format ?? "direction") === format) ?? []} />
       <div className={styles.split}><small>Last committed close {market.asOf ? clock(market.asOf) : "—"}</small><button type="button" disabled={pending} onClick={() => dashboard?.me ? void action(() => request("actions/bookmark", { id: market.asset }), bookmark ? "Removed from watchlist." : "Added to watchlist.") : signIn()}>{bookmark ? "Remove from watchlist" : "Add to watchlist"}</button></div>
     </article>
-    <article className={styles.card}>
+    {!readOnly && <article className={styles.card}>
       <p className={styles.kicker}>FREE PLAY · {market.interval.toUpperCase()} ROUND</p><h2>{text?.question ?? `${priceFormats[format]} reference unavailable`}</h2>
+      <p>Free-play calls use your Arcadia session and move no tokens. Onchain trades use a separate market and require your wallet’s approval.</p>
       <p>Calls lock at {clock(market.startsAt)}. The round ends at {clock(market.settlesAt)}. One call per asset and duration in each round.</p>
       {market.rule && "referenceAt" in market.rule && <small>Reference candle opened {clock(market.rule.referenceAt)}.</small>}
       <label className={styles.field}>Confidence <strong>{confidence}%</strong><input type="range" min="50" max="99" value={confidence} onChange={(event) => setConfidence(Number(event.target.value))} /></label>
-      {activeCall ? <p role="status">You called {activeCall.side} in {priceFormats[activeCall.priceRule?.format ?? "direction"]} at {activeCall.confidence}% confidence.</p> : <div className={styles.pairs}>
-        {priceSides(format).map((side) => <button type="button" key={side} disabled={!market.available || pending} onClick={() => submit(side)}>{side === "Up" ? "↑ " : side === "Down" ? "↓ " : ""}Call {side}</button>)}
+      {activeCall ? <p role="status">Your free-play call was {activeCall.side} in {priceFormats[activeCall.priceRule?.format ?? "direction"]} at {activeCall.confidence}% confidence.</p> : <div className={styles.pairs}>
+        {priceSides(format).map((side) => <button type="button" key={side} disabled={!market.available || pending} onClick={() => submit(side)}>{side === "Up" ? "↑ " : side === "Down" ? "↓ " : ""}Free-play call {side}</button>)}
       </div>}
       <details><summary>Resolution rules</summary><p>Arcadia uses committed Kraken OHLC data for the selected duration. Thirty-day rounds aggregate consecutive daily candles. {text?.condition} A missing candle leaves calls pending until it is available or the data window expires.</p></details>
-    </article>
+    </article>}
   </div>}
   </>;
 }
